@@ -15,7 +15,7 @@ menu:
       Killdeer first, or Launch Services may bring that one forward instead.
     shell: scripts/make-app.sh && open dist/Killdeer.app
 
-  - title: Local deploy (/Applications)
+  - title: Build and install locally
     help: >-
       scripts/local-deploy.sh. Builds, signs, notarizes and staples the app,
       then puts it in /Applications in place of the one there. A running
