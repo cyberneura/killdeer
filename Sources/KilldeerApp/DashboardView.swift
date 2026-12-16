@@ -134,17 +134,14 @@ struct DashboardView: View {
     }
 
     private var chromeTable: some View {
-        InstanceTable(title: "Chrome Instances", rows: chromeRows, currentRows: { chromeRows },
-                      isWorking: monitor.isWorking, terminate: monitor.killProcess)
+        InstanceTable(title: "Chrome Instances", rows: monitor.chromeInstances.map(InstanceRow.init(chrome:)),
+                      isWorking: monitor.isWorking, terminate: monitor.killInstanceProcess)
     }
 
     private var agentTable: some View {
-        InstanceTable(title: "AI Agents", rows: agentRows, currentRows: { agentRows },
-                      isWorking: monitor.isWorking, terminate: monitor.killProcess)
+        InstanceTable(title: "AI Agents", rows: monitor.agentInstances.map(InstanceRow.init(agent:)),
+                      isWorking: monitor.isWorking, terminate: monitor.killInstanceProcess)
     }
-
-    private var chromeRows: [InstanceRow] { monitor.chromeInstances.map(InstanceRow.init(chrome:)) }
-    private var agentRows: [InstanceRow] { monitor.agentInstances.map(InstanceRow.init(agent:)) }
 }
 
 private struct HistoryCard: View {

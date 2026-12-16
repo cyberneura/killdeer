@@ -3,8 +3,9 @@ import KilldeerCore
 import SwiftUI
 
 struct InstanceRow: Identifiable {
-    enum ID: Hashable {
-        case process(ProcessIdentity)
+    enum ID: Hashable, Sendable {
+        case chrome(ProcessIdentity)
+        case agent(ProcessIdentity)
         case orphans(String)
     }
 
@@ -35,8 +36,12 @@ struct InstanceRow: Identifiable {
         }
     }
 
+    func containsTerminationTarget(_ identity: ProcessIdentity) -> Bool {
+        terminationTargets.contains { $0.id == identity }
+    }
+
     init(chrome instance: ChromeInstance) {
-        id = instance.browser.map { .process($0.identity) } ?? .orphans(instance.id)
+        id = instance.browser.map { .chrome($0.identity) } ?? .orphans(instance.id)
         name = instance.displayName
         let profile = instance.isOrphaned ? "Orphaned helpers" : instance.profileDescription
         detail = instance.isHeadless ? "\(profile) · Headless" : profile
@@ -47,7 +52,7 @@ struct InstanceRow: Identifiable {
     }
 
     init(agent instance: AgentInstance) {
-        id = .process(instance.root.identity)
+        id = .agent(instance.root.identity)
         name = instance.kind.displayName
         detail = instance.directoryName ?? instance.launchedBy ?? "—"
         pid = instance.root.identity.pid
@@ -68,9 +73,8 @@ private struct InstanceProcess: Identifiable {
 struct InstanceTable: View {
     let title: String
     let rows: [InstanceRow]
-    let currentRows: () -> [InstanceRow]
     let isWorking: Bool
-    let terminate: (ProcessSnapshot) -> Void
+    let terminate: (ProcessIdentity, InstanceRow.ID) -> Void
 
     @State private var hoveredRows: [InstanceRow]?
     @State private var isHovering = false
@@ -131,18 +135,12 @@ struct InstanceTable: View {
             set: { if !$0 { pending = nil } }
         ), presenting: pending) { target in
             Button("Terminate", role: .destructive) {
-                if let snapshot = self.target(target.process.id, in: target.instance, rows: currentRows()) {
-                    terminate(snapshot)
-                }
+                terminate(target.process.id, target.instance)
             }
             Button("Cancel", role: .cancel) {}
         } message: { target in
             Text("\(target.process.snapshot.name) · PID \(target.process.id.pid)")
         }
-    }
-
-    private func target(_ id: ProcessIdentity, in instance: InstanceRow.ID, rows: [InstanceRow]) -> ProcessSnapshot? {
-        rows.first { $0.id == instance }?.terminationTargets.first { $0.id == id }?.snapshot
     }
 
     @ViewBuilder
@@ -216,12 +214,12 @@ struct InstanceTable: View {
             if let path = target?.snapshot.executablePath, !path.isEmpty {
                 Text(path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
             }
+            let liveRow = rows.first { $0.id == instance }
+            let canTerminate = target.map { liveRow?.containsTerminationTarget($0.id) ?? false } ?? false
             Button("Terminate…") {
-                if let target, self.target(target.id, in: instance, rows: currentRows()) != nil {
-                    pending = (instance, target)
-                }
+                if let target { pending = (instance, target) }
             }
-            .disabled(isWorking || target.flatMap { self.target($0.id, in: instance, rows: rows) } == nil)
+            .disabled(isWorking || !canTerminate)
         }
     }
 }
