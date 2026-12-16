@@ -40,6 +40,7 @@ final class AgentChat: ObservableObject {
     private var directory: URL?
     private var queuedQuestion: String?
     private var startupTask: Task<Void, Never>?
+    private var launchTask: Task<Void, Never>?
     private var outputTask: Task<Void, Never>?
     private var diagnosticsTask: Task<Void, Never>?
     private var deferredUpdate: Task<Void, Never>?
@@ -85,6 +86,7 @@ final class AgentChat: ObservableObject {
     func stop() {
         session = UUID()
         startupTask?.cancel()
+        launchTask?.cancel()
         outputTask?.cancel()
         diagnosticsTask?.cancel()
         deferredUpdate?.cancel()
@@ -92,7 +94,16 @@ final class AgentChat: ObservableObject {
         output?.readabilityHandler = nil
         diagnostics?.readabilityHandler = nil
         input?.close()
-        if process?.isRunning == true { process?.terminate() }
+        if let process, process.isRunning {
+            let identity = ProcessEnumerator().identity(for: process.processIdentifier)
+            process.terminate()
+            if let identity {
+                Task.detached {
+                    try? await Task.sleep(for: .milliseconds(300))
+                    if process.isRunning { try? ProcessTerminator(gracePeriod: 0).terminate(identity) }
+                }
+            }
+        }
         if let directory { try? FileManager.default.removeItem(at: directory) }
         process = nil
         input = nil
@@ -117,17 +128,25 @@ final class AgentChat: ObservableObject {
             return true
         }
         queuedQuestion = question
-        do {
-            try start()
-            return true
-        } catch {
-            stop()
-            self.error = error.localizedDescription
-            return false
+        isStarting = true
+        let current = session
+        startupTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(20))
+            guard !Task.isCancelled, let self, self.session == current, self.isStarting else { return }
+            self.endWithError("The agent did not finish starting. Verify the CLI and its sign-in.")
         }
+        launchTask = Task { [weak self] in
+            guard let self, self.session == current else { return }
+            do {
+                try await self.start(session: current)
+            } catch {
+                if self.session == current { self.endWithError(error.localizedDescription) }
+            }
+        }
+        return true
     }
 
-    private func start() throws {
+    private func start(session current: UUID) async throws {
         let cli = AgentCLI(settings: settings)
         let folder = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
             .appendingPathComponent("killdeer-chat-\(session.uuidString)", isDirectory: true)
@@ -138,7 +157,8 @@ final class AgentChat: ObservableObject {
         try snapshot().write(to: file, atomically: true, encoding: .utf8)
 
         let process = Process()
-        try cli.configure(process, directory: folder, snapshot: file, instructions: Self.instructions)
+        try await cli.configure(process, directory: folder, snapshot: file, instructions: Self.instructions)
+        try Task.checkCancellation()
         let stdin = Pipe(), stdout = Pipe(), stderr = Pipe()
         process.standardInput = stdin
         process.standardOutput = stdout
@@ -148,7 +168,6 @@ final class AgentChat: ObservableObject {
             throw AgentCLI.LaunchError(message: "Could not start the Beckwell engine.")
         }
         self.context = context
-        let current = session
         let write: @convention(block) (String, JSValue) -> Void = { [weak self] line, resolve in
             guard let self, self.session == current, let input = self.input else {
                 resolve.call(withArguments: [false])
@@ -191,7 +210,6 @@ final class AgentChat: ObservableObject {
         try process.run()
         self.process = process
         activeAgent = cli.agent
-        isStarting = true
 
         outputTask = Task { [weak self] in
             var pending = Data()
@@ -214,12 +232,6 @@ final class AgentChat: ObservableObject {
                 if self.stderr.count > 4096 { self.stderr.removeFirst(self.stderr.count - 4096) }
             }
         }
-        startupTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(20))
-            guard !Task.isCancelled, let self, self.session == current, self.isStarting else { return }
-            self.endWithError("The agent did not finish starting. Verify the CLI and its sign-in.")
-        }
-
         context.objectForKeyedSubscript("startChat").call(withArguments: [
             cli.agent.rawValue, folder.path, cli.model, Self.instructions
         ])

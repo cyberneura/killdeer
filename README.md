@@ -16,7 +16,7 @@ Or build from source (see below).
 
 ## Menu bar app
 
-Open Killdeer from Spotlight or Launchpad. It has no Dock icon; click the menu bar item to open the dark-themed System Monitor panel anchored below the icon. Click outside the panel to dismiss it. Secondary-click the item for numeric system readings, the last scan’s top processes, **Settings**, and **About Killdeer**. The item turns red when something is running away. By default that item is the bird with a small upright meter beside it that fills with the system's CPU use, in steps of ten percent, so the load is visible without opening the menu.
+Open Killdeer from Spotlight or Launchpad. It has no Dock icon; click the menu bar item to open the dark-themed System Monitor panel anchored below the icon. Click outside the panel to dismiss it. Secondary-click the item for numeric system readings, the last scan’s top processes, **Settings**, and **About Killdeer**. Cached process actions are available for 30 seconds after a scan. The item turns red when something is running away. By default that item is the bird with a small upright meter beside it that fills with the system's CPU use, in steps of ten percent, so the load is visible without opening the menu.
 
 The item also turns red when the whole machine is in trouble rather than one process: when the CPU has stayed at 95% or more for thirty seconds, and when macOS reports a thermal state of serious or critical, which is where it starts holding performance back to shed heat. The panel shows which condition triggered it (`⚠ CPU stuck at full load`, `⚠ Thermal throttling`), and a notification is posted once when either begins. The CPU warning clears when the load falls below 85%.
 
@@ -50,7 +50,7 @@ The temperature is the hottest of the SoC die sensors, or, on a machine that exp
 
 **AI Agent** opens the right-hand chat pane. Use **Load Advice** to ask what is driving the load, then follow up in the same conversation. The first question and subsequent turns include current readings, process counts, and the names and resource use of the busiest processes. While the panel is open, Killdeer refreshes the session's private temporary load file at each monitoring sample. Claude Code and OpenCode can revisit that file. Codex receives the latest available snapshot with each message.
 
-The pane uses the Beckwell AI Chat Git submodule. Claude Code is the default. Codex and OpenCode are also available. Install and sign in to the selected CLI separately. **Settings** opens a separate window to change the agent, its executable path and model, the monitoring interval, and the menu bar icon style. Agent changes apply to new chats. Monitoring changes take effect immediately. The `--interval` flag and `KILLDEER_INTERVAL` environment variable can override the saved interval at launch.
+The pane uses the Beckwell AI Chat Git submodule. Claude Code is the default. Codex and OpenCode are also available. Install a current version of the selected CLI and sign in separately. OpenCode uses an isolated configuration for this pane and keeps its usual sign-in data. **Settings** opens a separate window to change the agent, its executable path and model, the monitoring interval, and the menu bar icon style. Agent changes apply to new chats. Monitoring changes take effect immediately. The `--interval` flag and `KILLDEER_INTERVAL` environment variable can override the saved interval at launch.
 
 ## Build
 

@@ -55,12 +55,13 @@ enum StatusMenu {
         menu.addItem(.separator())
         menu.addText("Last process scan · \(snapshot.date.formatted(date: .abbreviated, time: .standard))")
 
+        let canTerminate = snapshot.permitsTermination && !monitor.isWorking
         if !snapshot.runaways.isEmpty {
             let runaways = NSMenu()
             runaways.autoenablesItems = false
             for finding in snapshot.runaways {
                 let identity = finding.process.identity
-                let row = runaways.addAction(processTitle(finding), enabled: !monitor.isWorking) {
+                let row = runaways.addAction(processTitle(finding), enabled: canTerminate) {
                     monitor.toggleSelection(identity)
                 }
                 row.state = monitor.selected.contains(identity) ? .on : .off
@@ -72,7 +73,7 @@ enum StatusMenu {
             confirmation.addAction("Confirm Kill \(selected) Process\(selected == 1 ? "" : "es")") {
                 monitor.killSelected()
             }
-            runaways.addSubmenu("Kill Selected", confirmation, enabled: selected > 0 && !monitor.isWorking)
+            runaways.addSubmenu("Kill Selected", confirmation, enabled: selected > 0 && canTerminate)
             menu.addSubmenu("Runaway Processes", runaways)
         }
 
@@ -85,8 +86,8 @@ enum StatusMenu {
                 if !finding.process.executablePath.isEmpty {
                     details.addText(finding.process.executablePath)
                 }
-                details.addAction("Kill PID \(finding.process.identity.pid)", enabled: !monitor.isWorking) {
-                    monitor.killProcess(finding)
+                details.addAction("Kill PID \(finding.process.identity.pid)", enabled: canTerminate) {
+                    if snapshot.permitsTermination { monitor.killProcess(finding) }
                 }
                 top.addSubmenu(processTitle(finding), details)
             }

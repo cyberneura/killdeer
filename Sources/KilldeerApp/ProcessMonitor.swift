@@ -34,6 +34,10 @@ final class ProcessMonitor: ObservableObject {
         let date: Date
         let top: [ProcessFinding]
         let runaways: [ProcessFinding]
+
+        var permitsTermination: Bool {
+            Date().timeIntervalSince(date) <= 30
+        }
     }
 
     /// Retain only the menu rows after the dashboard closes.
@@ -162,7 +166,8 @@ final class ProcessMonitor: ObservableObject {
     }
 
     func killSelected() {
-        let targets = (lastProcessScan?.runaways ?? []).map(\.process.identity).filter { selected.contains($0) }
+        guard let scan = lastProcessScan, scan.permitsTermination else { return }
+        let targets = scan.runaways.map(\.process.identity).filter { selected.contains($0) }
         terminate(targets)
     }
 
