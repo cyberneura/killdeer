@@ -12,7 +12,31 @@ struct KilldeerApp {
         let delegate = KilldeerDelegate()
         app.delegate = delegate
         app.setActivationPolicy(.accessory)
+        app.mainMenu = makeMainMenu()
         withExtendedLifetime(delegate) { app.run() }
+    }
+
+    static func makeMainMenu() -> NSMenu {
+        let mainMenu = NSMenu()
+        let application = mainMenu.addItem(withTitle: "Killdeer", action: nil, keyEquivalent: "")
+        let appMenu = NSMenu(title: "Killdeer")
+        appMenu.addItem(withTitle: "Quit Killdeer", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        application.submenu = appMenu
+
+        // An accessory app does not show this menu bar, but AppKit still
+        // routes key equivalents to the focused text editor through it.
+        let editItem = mainMenu.addItem(withTitle: "Edit", action: nil, keyEquivalent: "")
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Undo", action: NSSelectorFromString("undo:"), keyEquivalent: "z")
+        let redo = edit.addItem(withTitle: "Redo", action: NSSelectorFromString("redo:"), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = edit
+        return mainMenu
     }
 }
 
