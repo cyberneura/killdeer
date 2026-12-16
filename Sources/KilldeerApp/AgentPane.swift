@@ -10,6 +10,7 @@ struct AgentPane: View {
         VStack(alignment: .leading, spacing: 0) {
             header
             Divider()
+            advice
             transcript
             Divider()
             composer
@@ -37,14 +38,23 @@ struct AgentPane: View {
         .padding(12)
     }
 
+    private var advice: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if chat.messages.isEmpty {
+                Text("Ask about the current load or start with Load Advice.")
+                    .foregroundStyle(.secondary)
+            }
+            Button("Load Advice", systemImage: "waveform.path", action: chat.askForAdvice)
+                .disabled(!hasLoadSample || chat.isWaiting)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 12)
+    }
+
     private var transcript: some View {
         ScrollViewReader { scroll in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
-                    if chat.messages.isEmpty {
-                        Text("Ask about the current load or start with Load Advice.")
-                            .foregroundStyle(.secondary)
-                    }
                     ForEach(chat.messages, content: messageView)
                     if let error = chat.error {
                         Label(error, systemImage: "exclamationmark.triangle")
@@ -71,11 +81,9 @@ struct AgentPane: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Button("Load Advice", systemImage: "waveform.path", action: chat.askForAdvice)
-                .disabled(!hasLoadSample || chat.isWaiting)
             TextField("Ask about this Mac…", text: $chat.draft, axis: .vertical)
                 .textFieldStyle(.roundedBorder)
-                .lineLimit(2...5)
+                .lineLimit(3...3)
             HStack {
                 if let usage = chat.usage {
                     Text(usage).font(.caption).foregroundStyle(.secondary).lineLimit(1)
