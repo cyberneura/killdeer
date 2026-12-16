@@ -19,7 +19,7 @@ public struct ProcessEnumerator: Sendable {
             let name = appNames[pid] ?? processName(pid: pid) ?? details.arguments.first.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "(unknown)"
             return ProcessSnapshot(
                 identity: ProcessIdentity(pid: pid, startTime: details.startTime),
-                parentPID: entry.kp_eproc.e_ppid,
+                parentPID: details.parentPID,
                 name: name,
                 executablePath: details.executablePath,
                 arguments: details.arguments,
@@ -57,7 +57,7 @@ public struct ProcessEnumerator: Sendable {
         throw KilldeerError.sysctlFailed("process list", ENOMEM)
     }
 
-    private func details(for pid: pid_t) -> (startTime: Date, cpuNanoseconds: UInt64, residentBytes: UInt64, executablePath: String, arguments: [String])? {
+    private func details(for pid: pid_t) -> (startTime: Date, parentPID: pid_t, cpuNanoseconds: UInt64, residentBytes: UInt64, executablePath: String, arguments: [String])? {
         var bsd = proc_bsdinfo()
         let bsdSize = MemoryLayout<proc_bsdinfo>.size
         guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, Int32(bsdSize)) == Int32(bsdSize) else { return nil }
@@ -69,7 +69,7 @@ public struct ProcessEnumerator: Sendable {
         let start = Date(timeIntervalSince1970: TimeInterval(bsd.pbi_start_tvsec) + TimeInterval(bsd.pbi_start_tvusec) / 1_000_000)
         let cpu = task.pti_total_user &+ task.pti_total_system
         let argumentVector = processArgumentVector(pid: pid)
-        return (start, cpu, task.pti_resident_size, argumentVector.executablePath, argumentVector.arguments)
+        return (start, pid_t(bsd.pbi_ppid), cpu, task.pti_resident_size, argumentVector.executablePath, argumentVector.arguments)
     }
 
     private func processName(pid: pid_t) -> String? {

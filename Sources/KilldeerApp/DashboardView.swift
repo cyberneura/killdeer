@@ -8,7 +8,7 @@ struct DashboardView: View {
     let chat: AgentChat
     let agentSettings: AgentSettings
     @State private var showsChat = false
-    @State private var chatWidth: CGFloat = 810
+    @State private var chatWidth: CGFloat?
     @GestureState private var chatDrag: CGFloat = 0
 
     var body: some View {
@@ -19,7 +19,8 @@ struct DashboardView: View {
                 let available = max(0, geometry.size.width - 8)
                 let maximum = available - min(480, available * 2 / 3)
                 let minimum = min(260, maximum)
-                let base = chatWidth.clamped(to: minimum...maximum)
+                let defaultWidth = geometry.size.width / 3
+                let base = (chatWidth ?? defaultWidth).clamped(to: minimum...maximum)
                 let visible = (base - chatDrag).clamped(to: minimum...maximum)
 
                 HStack(spacing: 0) {
@@ -51,7 +52,8 @@ struct DashboardView: View {
                         agentTable
                     }
                 }
-                ProcessTable(processes: monitor.processes, isWorking: monitor.isWorking,
+                ProcessTable(processes: monitor.processes, currentProcesses: { monitor.processes },
+                             isWorking: monitor.isWorking,
                              terminate: monitor.killProcess)
             }
             .padding(18)
@@ -133,12 +135,12 @@ struct DashboardView: View {
 
     private var chromeTable: some View {
         InstanceTable(title: "Chrome Instances", rows: monitor.chromeInstances.map(InstanceRow.init(chrome:)),
-                      isWorking: monitor.isWorking, terminate: monitor.killProcess)
+                      isWorking: monitor.isWorking, terminate: monitor.killInstanceProcess)
     }
 
     private var agentTable: some View {
         InstanceTable(title: "AI Agents", rows: monitor.agentInstances.map(InstanceRow.init(agent:)),
-                      isWorking: monitor.isWorking, terminate: monitor.killProcess)
+                      isWorking: monitor.isWorking, terminate: monitor.killInstanceProcess)
     }
 }
 

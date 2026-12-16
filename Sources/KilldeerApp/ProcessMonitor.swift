@@ -180,6 +180,10 @@ final class ProcessMonitor: ObservableObject {
         terminate([snapshot.identity])
     }
 
+    func killInstanceProcess(_ identity: ProcessIdentity, in instance: InstanceRow.ID) {
+        terminate([identity], in: instance)
+    }
+
     func openActivityMonitor() {
         // Resolved by bundle identifier rather than by path. The path has moved
         // between macOS versions, and Launch Services knows where it is now.
@@ -309,16 +313,36 @@ final class ProcessMonitor: ObservableObject {
         }
     }
 
-    private func terminate(_ targets: [ProcessIdentity]) {
+    private func terminate(_ targets: [ProcessIdentity], in instance: InstanceRow.ID? = nil) {
         guard !targets.isEmpty, !isWorking else { return }
         isWorking = true
         lastError = nil
         terminationError = nil
         Task {
-            let results = await Task.detached {
+            let results = await Task.detached { [detector, chromeInspector, agentInspector] in
                 let terminator = ProcessTerminator()
                 var removed: Set<ProcessIdentity> = []
                 var failures: [String] = []
+                if let instance {
+                    do {
+                        // Check membership using one fresh scan. CPU deltas are irrelevant here.
+                        let snapshots = try ProcessEnumerator().snapshots()
+                        let findings = detector.findings(previous: [], current: snapshots, elapsed: 0)
+                        let rows: [InstanceRow]
+                        switch instance {
+                        case .chrome, .orphans:
+                            rows = chromeInspector.instances(from: findings).map(InstanceRow.init(chrome:))
+                        case .agent:
+                            rows = agentInspector.instances(from: findings).map(InstanceRow.init(agent:))
+                        }
+                        guard let row = rows.first(where: { $0.id == instance }),
+                              targets.allSatisfy(row.containsTerminationTarget) else {
+                            return (removed, ["The selected process no longer belongs to this instance."])
+                        }
+                    } catch {
+                        return (removed, ["Could not verify the selected instance: \(error.localizedDescription)"])
+                    }
+                }
                 for identity in targets {
                     do {
                         try terminator.terminate(identity)

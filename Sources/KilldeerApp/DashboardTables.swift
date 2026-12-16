@@ -3,8 +3,9 @@ import KilldeerCore
 import SwiftUI
 
 struct InstanceRow: Identifiable {
-    enum ID: Hashable {
-        case process(ProcessIdentity)
+    enum ID: Hashable, Sendable {
+        case chrome(ProcessIdentity)
+        case agent(ProcessIdentity)
         case orphans(String)
     }
 
@@ -21,8 +22,26 @@ struct InstanceRow: Identifiable {
     let memory: UInt64
     let source: Source
 
+    fileprivate var terminationTargets: [InstanceProcess] {
+        switch source {
+        case .chrome(let instance):
+            // Browsers shut down their own helpers. Orphaned helpers are separate targets.
+            (instance.browser.map { [$0] } ?? instance.helpers).map {
+                InstanceProcess(snapshot: $0.snapshot, name: $0.role.displayName, cpu: $0.cpuPercent)
+            }
+        case .agent(let instance):
+            instance.allProcesses.map {
+                InstanceProcess(snapshot: $0.snapshot, name: $0.displayName, cpu: $0.cpuPercent)
+            }
+        }
+    }
+
+    func containsTerminationTarget(_ identity: ProcessIdentity) -> Bool {
+        terminationTargets.contains { $0.id == identity }
+    }
+
     init(chrome instance: ChromeInstance) {
-        id = instance.browser.map { .process($0.identity) } ?? .orphans(instance.id)
+        id = instance.browser.map { .chrome($0.identity) } ?? .orphans(instance.id)
         name = instance.displayName
         let profile = instance.isOrphaned ? "Orphaned helpers" : instance.profileDescription
         detail = instance.isHeadless ? "\(profile) · Headless" : profile
@@ -33,7 +52,7 @@ struct InstanceRow: Identifiable {
     }
 
     init(agent instance: AgentInstance) {
-        id = .process(instance.root.identity)
+        id = .agent(instance.root.identity)
         name = instance.kind.displayName
         detail = instance.directoryName ?? instance.launchedBy ?? "—"
         pid = instance.root.identity.pid
@@ -43,20 +62,31 @@ struct InstanceRow: Identifiable {
     }
 }
 
+private struct InstanceProcess: Identifiable {
+    let snapshot: ProcessSnapshot
+    let name: String
+    let cpu: Double
+
+    var id: ProcessIdentity { snapshot.identity }
+}
+
 struct InstanceTable: View {
     let title: String
     let rows: [InstanceRow]
     let isWorking: Bool
-    let terminate: (ProcessSnapshot) -> Void
+    let terminate: (ProcessIdentity, InstanceRow.ID) -> Void
 
+    @State private var hoveredRows: [InstanceRow]?
+    @State private var isHovering = false
     @State private var expanded: InstanceRow.ID?
-    @State private var pending: InstanceProcess?
+    @State private var pending: (instance: InstanceRow.ID, process: InstanceProcess)?
     @State private var selectedProcess: ProcessIdentity?
 
     var body: some View {
+        let displayedRows = hoveredRows ?? rows
         VStack(alignment: .leading, spacing: 7) {
-            SectionTitle(title: title, count: rows.count)
-            Table(rows) {
+            SectionTitle(title: title, count: displayedRows.count)
+            Table(displayedRows) {
                 TableColumn("Name") { row in Text(row.name).help(row.name) }
                 TableColumn("Profile / Session") { row in Text(row.detail).help(row.detail) }
                 TableColumn("PID") { row in Text(row.pid.map(String.init) ?? "—").monospacedDigit() }
@@ -79,22 +109,37 @@ struct InstanceTable: View {
                 .width(45)
             }
             .overlay {
-                if rows.isEmpty { Text("No instances detected").foregroundStyle(.secondary).allowsHitTesting(false) }
+                if displayedRows.isEmpty {
+                    Text("No instances detected").foregroundStyle(.secondary).allowsHitTesting(false)
+                }
             }
             .frame(height: 143)
 
-            if let row = rows.first(where: { $0.id == expanded }) {
+            if let row = displayedRows.first(where: { $0.id == expanded }) {
                 details(for: row)
             }
+        }
+        .onHover { hovering in
+            isHovering = hovering
+            hoveredRows = hovering && !displayedRows.isEmpty ? displayedRows : nil
+        }
+        .onChange(of: rows.isEmpty) { _, isEmpty in
+            if isHovering, hoveredRows == nil, !isEmpty { hoveredRows = rows }
+        }
+        .onDisappear {
+            isHovering = false
+            hoveredRows = nil
         }
         .alert("Terminate process?", isPresented: Binding(
             get: { pending != nil },
             set: { if !$0 { pending = nil } }
-        ), presenting: pending) { process in
-            Button("Terminate", role: .destructive) { terminate(process.snapshot) }
+        ), presenting: pending) { target in
+            Button("Terminate", role: .destructive) {
+                terminate(target.process.id, target.instance)
+            }
             Button("Cancel", role: .cancel) {}
-        } message: { process in
-            Text("\(process.snapshot.name) · PID \(process.id.pid)")
+        } message: { target in
+            Text("\(target.process.snapshot.name) · PID \(target.process.id.pid)")
         }
     }
 
@@ -119,12 +164,7 @@ struct InstanceTable: View {
                         .help("Copy Claude in Chrome ID")
                     }
                 }
-                // A running browser shuts down its own helpers. For an orphan
-                // group, each helper can be terminated separately.
-                let processes = instance.browser.map { [$0] } ?? instance.helpers
-                processDetails(processes.map {
-                    InstanceProcess(snapshot: $0.snapshot, name: $0.role.displayName, cpu: $0.cpuPercent)
-                })
+                processDetails(row.terminationTargets, instance: row.id)
             }
             .padding(10)
             .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
@@ -132,9 +172,7 @@ struct InstanceTable: View {
             VStack(alignment: .leading, spacing: 7) {
                 instanceHeading(row, context: instance.workingDirectory,
                                 launchedBy: instance.launchedBy, startedAt: instance.startTime)
-                processDetails(instance.allProcesses.map {
-                    InstanceProcess(snapshot: $0.snapshot, name: $0.displayName, cpu: $0.cpuPercent)
-                })
+                processDetails(row.terminationTargets, instance: row.id)
             }
             .padding(10)
             .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
@@ -159,7 +197,7 @@ struct InstanceTable: View {
         }
     }
 
-    private func processDetails(_ processes: [InstanceProcess]) -> some View {
+    private func processDetails(_ processes: [InstanceProcess], instance: InstanceRow.ID) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             Table(processes, selection: $selectedProcess) {
                 TableColumn("Process") { process in
@@ -176,30 +214,40 @@ struct InstanceTable: View {
             if let path = target?.snapshot.executablePath, !path.isEmpty {
                 Text(path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
             }
-            Button("Terminate…") { pending = target }
-                .disabled(isWorking || target == nil)
+            let liveRow = rows.first { $0.id == instance }
+            let canTerminate = target.map { liveRow?.containsTerminationTarget($0.id) ?? false } ?? false
+            Button("Terminate…") {
+                if let target { pending = (instance, target) }
+            }
+            .disabled(isWorking || !canTerminate)
         }
-    }
-
-    private struct InstanceProcess: Identifiable {
-        let snapshot: ProcessSnapshot
-        let name: String
-        let cpu: Double
-
-        var id: ProcessIdentity { snapshot.identity }
     }
 }
 
 struct ProcessTable: View {
     let processes: [ProcessFinding]
+    let currentProcesses: () -> [ProcessFinding]
     let isWorking: Bool
     let terminate: (ProcessFinding) -> Void
+
+    private enum Layout: String, CaseIterable {
+        case flat = "Flat"
+        case tree = "Tree"
+    }
+
+    @State private var hoveredProcesses: [ProcessFinding]?
+    @State private var isHovering = false
+    @State private var layout: Layout = .flat
+    @State private var search = ""
+    @State private var collapsed: Set<ProcessIdentity> = []
     @State private var order = [KeyPathComparator(\Row.cpu, order: .reverse)]
     @State private var selection: ProcessIdentity?
     @State private var pending: ProcessFinding?
 
     private struct Row: Identifiable {
         let finding: ProcessFinding
+        var depth = 0
+        var hasChildren = false
         var id: ProcessIdentity { finding.process.identity }
         var name: String { finding.process.name }
         var pid: pid_t { id.pid }
@@ -209,43 +257,130 @@ struct ProcessTable: View {
     }
 
     var body: some View {
+        let displayedProcesses = hoveredProcesses ?? processes
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matching = query.isEmpty ? nil : Set(displayedProcesses.lazy.filter {
+            ProcessList.matches($0.process, query: query)
+        }.map(\.process.identity))
+        let rows = displayRows(displayedProcesses, matching: matching)
+        let target = rows.first { $0.id == selection }?.id
+        let canTerminate = target.map { id in processes.contains { $0.process.identity == id } } ?? false
+
         VStack(alignment: .leading, spacing: 7) {
-            HStack {
-                SectionTitle(title: "All Processes", count: processes.count)
-                Spacer()
-                Button("Terminate…") {
-                    pending = processes.first { $0.process.identity == selection }
+            HStack(spacing: 10) {
+                SectionTitle(title: "All Processes", count: matching?.count ?? displayedProcesses.count)
+                    .fixedSize()
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    TextField("Search…", text: $search)
+                        .textFieldStyle(.plain)
+                        .accessibilityLabel("Search processes")
+                        .help("Search by process name, PID, or executable path")
+                    if !search.isEmpty {
+                        Button("Clear search", systemImage: "xmark.circle.fill") { search = "" }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.borderless)
+                    }
                 }
-                .disabled(isWorking || !processes.contains { $0.process.identity == selection })
+                .padding(6)
+                .frame(maxWidth: .infinity)
+                .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 5))
+                Picker("Process layout", selection: $layout) {
+                    ForEach(Layout.allCases, id: \.self) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                Button("Terminate") { pending = currentProcesses().first { $0.process.identity == target } }
+                    .disabled(isWorking || !canTerminate)
+                    .fixedSize()
             }
-            let rows = processes.map { Row(finding: $0) }
-                .sorted(using: order + [KeyPathComparator(\Row.pid)])
             Table(rows, selection: $selection, sortOrder: $order) {
                 TableColumn("Process", value: \.name) { row in
-                    Text(row.name)
-                        .foregroundStyle(row.finding.isRunaway ? Color.orange : .primary)
-                        .help(row.finding.process.executablePath)
+                    processCell(row, matching: matching)
                 }
+                .width(min: 155, ideal: 220)
                 TableColumn("PID", value: \.pid) { row in Text(String(row.pid)).monospacedDigit() }
-                    .width(min: 53, ideal: 70)
+                    .width(min: 53, ideal: 64, max: 75)
                 TableColumn("CPU %", value: \.cpu) { row in Text(percent(row.cpu)).monospacedDigit() }
-                    .width(min: 60, ideal: 88)
+                    .width(min: 60, ideal: 68, max: 76)
                 TableColumn("RAM", value: \.memory) { row in Text(ChromeFormatting.memory(row.memory)).monospacedDigit() }
-                    .width(min: 62, ideal: 96)
+                    .width(min: 62, ideal: 78, max: 92)
                 TableColumn("RAM %", value: \.memoryPercent) { row in Text(percent(row.memoryPercent)).monospacedDigit() }
-                    .width(min: 60, ideal: 88)
+                    .width(min: 60, ideal: 68, max: 76)
+            }
+            .overlay {
+                if rows.isEmpty {
+                    Text(matching == nil ? "No processes sampled" : "No matching processes")
+                        .foregroundStyle(.secondary)
+                        .allowsHitTesting(false)
+                }
             }
             .frame(height: 350)
+        }
+        .onHover { hovering in
+            isHovering = hovering
+            hoveredProcesses = hovering && !displayedProcesses.isEmpty ? displayedProcesses : nil
+        }
+        .onChange(of: processes.isEmpty) { _, isEmpty in
+            if isHovering, hoveredProcesses == nil, !isEmpty { hoveredProcesses = processes }
+        }
+        .onDisappear {
+            isHovering = false
+            hoveredProcesses = nil
         }
         .alert("Terminate process?", isPresented: Binding(
             get: { pending != nil },
             set: { if !$0 { pending = nil } }
         ), presenting: pending) { finding in
-            Button("Terminate", role: .destructive) { terminate(finding) }
+            Button("Terminate", role: .destructive) {
+                if let current = currentProcesses().first(where: { $0.process.identity == finding.process.identity }) {
+                    terminate(current)
+                }
+            }
             Button("Cancel", role: .cancel) {}
         } message: { finding in
             Text("\(finding.process.name) · PID \(finding.process.identity.pid)")
         }
+    }
+
+    private func displayRows(_ processes: [ProcessFinding], matching: Set<ProcessIdentity>?) -> [Row] {
+        let candidates = layout == .tree ? processes : processes.filter { matching?.contains($0.process.identity) ?? true }
+        let sorted = candidates.map { Row(finding: $0) }.sorted(using: order + [KeyPathComparator(\Row.pid)])
+        if layout == .flat { return sorted }
+        return ProcessList.tree(sorted.map(\.finding), matching: matching, collapsed: collapsed).map {
+            Row(finding: $0.finding, depth: $0.depth, hasChildren: $0.hasChildren)
+        }
+    }
+
+    private func processCell(_ row: Row, matching: Set<ProcessIdentity>?) -> some View {
+        HStack(spacing: 3) {
+            if layout == .tree {
+                if row.hasChildren, matching == nil {
+                    let isCollapsed = collapsed.contains(row.id)
+                    Button {
+                        if isCollapsed { collapsed.remove(row.id) } else { collapsed.insert(row.id) }
+                    } label: {
+                        Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                            .font(.caption2.weight(.semibold))
+                            .frame(width: 14)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(isCollapsed ? "Expand \(row.name)" : "Collapse \(row.name)")
+                } else {
+                    Color.clear.frame(width: 14, height: 1).accessibilityHidden(true)
+                }
+            }
+            let isMatch = matching?.contains(row.id) ?? true
+            Text(row.name)
+                .foregroundStyle(isMatch ? (row.finding.isRunaway ? Color.orange : .primary) : .secondary)
+                .help([row.name, row.finding.process.executablePath]
+                    .filter { !$0.isEmpty }.joined(separator: "\n"))
+        }
+        .padding(.leading, CGFloat(min(row.depth, 12)) * 12)
     }
 }
 
