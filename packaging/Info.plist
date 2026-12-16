@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  The Info.plist for the built app. scripts/make-app.sh copies this in with
-  __VERSION__ replaced by the contents of VERSION.
+  The Info.plist for the built app. scripts/make-app.sh fills in the version
+  from VERSION and adds the Unix build time as KilldeerBuildEpoch.
 
   A SwiftPM executable has no Info.plist of its own, so everything macOS reads
   about the app comes from here: its identity, its icon, and the LSUIElement

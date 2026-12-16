@@ -125,12 +125,16 @@ public struct LoadHistory: Equatable, Sendable {
     /// machine with no readable sensor.
     public private(set) var readings: [SystemReadings] = []
 
+    public private(set) var dates: [Date] = []
+
     public init() {}
 
-    public mutating func append(_ reading: SystemReadings) {
+    public mutating func append(_ reading: SystemReadings, at date: Date = Date()) {
         readings.append(reading)
+        dates.append(date)
         if readings.count > Self.capacity {
-            readings.removeFirst(readings.count - Self.capacity)
+            readings.removeFirst()
+            dates.removeFirst()
         }
     }
 }

@@ -14,6 +14,15 @@ public struct ProcessDetector: Sendable {
         return findings(previous: first, current: second, elapsed: configuration.sampleInterval)
     }
 
+    public func sampleAsync(using enumerator: ProcessEnumerator = .init()) async throws -> [ProcessFinding] {
+        try Task.checkCancellation()
+        let first = try enumerator.snapshots()
+        try await Task.sleep(for: .seconds(configuration.sampleInterval))
+        let second = try enumerator.snapshots()
+        try Task.checkCancellation()
+        return findings(previous: first, current: second, elapsed: configuration.sampleInterval)
+    }
+
     public func findings(previous: [ProcessSnapshot], current: [ProcessSnapshot], elapsed: TimeInterval) -> [ProcessFinding] {
         let prior = Dictionary(uniqueKeysWithValues: previous.map { ($0.identity, $0) })
         let byPID = Dictionary(uniqueKeysWithValues: current.map { ($0.identity.pid, $0) })

@@ -144,6 +144,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          submodules: true
 
       # Package.swift asks for swift-tools-version 5.10, which every current
       # image satisfies. Naming Xcode.app anyway pins the runner to its default
@@ -159,6 +160,9 @@ jobs:
       # is what notices the committed files themselves falling behind.
       - name: Check third-party notices are up to date
         run: scripts/generate-third-party-notices.sh --check
+
+      - name: Verify bundled Beckwell engine
+        run: scripts/update-beckwell-engine.sh --check
 
       - name: Run tests
         run: swift test
