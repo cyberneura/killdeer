@@ -10,8 +10,8 @@ import SwiftUI
 enum SettingsWindow {
     private static var window: NSWindow?
 
-    static func show(settings: MeterSettings, monitor: ProcessMonitor) {
-        let window = self.window ?? makeWindow(settings: settings, monitor: monitor)
+    static func show(settings: MeterSettings, monitor: ProcessMonitor, agentSettings: AgentSettings) {
+        let window = self.window ?? makeWindow(settings: settings, monitor: monitor, agentSettings: agentSettings)
         self.window = window
         // Killdeer is an LSUIElement app with no Dock icon; without activating
         // it the window opens behind whatever the user was working in.
@@ -19,20 +19,18 @@ enum SettingsWindow {
         window.makeKeyAndOrderFront(nil)
     }
 
-    private static func makeWindow(settings: MeterSettings, monitor: ProcessMonitor) -> NSWindow {
-        let content = NSHostingView(rootView: SettingsView(settings: settings, monitor: monitor))
-        // As tall as the form, so that nothing is below a scroll that a
-        // window with no visible scroller gives no hint of; on a screen too
-        // short for that the form scrolls.
+    private static func makeWindow(settings: MeterSettings, monitor: ProcessMonitor, agentSettings: AgentSettings) -> NSWindow {
+        let content = NSHostingView(rootView: SettingsView(settings: settings, monitor: monitor, agentSettings: agentSettings))
         let available = (NSScreen.main?.visibleFrame.height ?? 800) - 60
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 480, height: min(content.fittingSize.height, available)),
-            styleMask: [.titled, .closable],
+            contentRect: NSRect(x: 0, y: 0, width: 480, height: min(760, available)),
+            styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
             defer: false
         )
         window.title = "Killdeer Settings"
         window.isReleasedWhenClosed = false
+        window.contentMinSize = NSSize(width: 460, height: 390)
         window.contentView = content
         window.center()
         return window
@@ -42,9 +40,34 @@ enum SettingsWindow {
 struct SettingsView: View {
     @ObservedObject var settings: MeterSettings
     @ObservedObject var monitor: ProcessMonitor
+    @ObservedObject var agentSettings: AgentSettings
 
     var body: some View {
         Form {
+            Section("AI Agent") {
+                Picker("Agent", selection: $agentSettings.agent) {
+                    ForEach(ChatAgent.allCases) { agent in Text(agent.title).tag(agent) }
+                }
+                TextField("Executable path", text: $agentSettings.executablePath, prompt: Text("Automatic"))
+                TextField("Model", text: $agentSettings.modelName, prompt: Text("CLI default"))
+                Text("Leave fields empty to find the CLI automatically and use its default model. Changes apply to new chats.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            Section("Monitoring") {
+                LabeledContent("Monitoring interval") {
+                    TextField("", value: Binding(
+                        get: { monitor.pollingInterval },
+                        set: { monitor.setPollingInterval($0) }
+                    ), format: .number)
+                    .accessibilityLabel("Monitoring interval in seconds")
+                    .frame(width: 65)
+                    Text("seconds").foregroundStyle(.secondary)
+                }
+                Text("Choose an interval from 0.1 to 86,400 seconds. Process lists refresh while the monitor panel is open.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
             Section("Menu Bar") {
                 // A list of rows rather than a Picker: each row carries the
                 // style's own picture at the current reading, which a radio
@@ -107,7 +130,7 @@ struct SettingsView: View {
                     // the row's first button.
                     .buttonStyle(.borderless)
                 }
-                Text("A style shows as many of these as it has room for, starting from the top. The menu always lists them all.")
+                Text("A style shows as many of these as it has room for, starting from the top.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 Picker("History graph rows", selection: $settings.historyRows) {
@@ -117,13 +140,9 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.segmented)
             }
-            Section("Polling") {
-                Text("Killdeer reads the CPU and scans for processes every \(monitor.pollingInterval.formatted()) seconds. Start it with --interval, or set KILLDEER_INTERVAL, to change that.")
-                    .font(.callout)
-            }
         }
         .formStyle(.grouped)
-        .frame(width: 480)
+        .frame(minWidth: 460, idealWidth: 480)
     }
 
     /// The style's picture at the machine's current reading, as the menu bar

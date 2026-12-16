@@ -1,58 +1,81 @@
 import AppKit
+import Combine
 import KilldeerCore
 import SwiftUI
 
 @main
-struct KilldeerApp: App {
-    // Plain references, not StateObjects. An ObservableObject held by the App
-    // invalidates the whole scene on every change, whichever property moved,
-    // and the menu is rebuilt with it: a submenu left open closes on the next
-    // reading. Each view observes only what it draws. The App is initialised
-    // once, so these are made once.
-    private let monitor: ProcessMonitor
-    private let loginItem = LoginItemController()
-    private let settings: MeterSettings
-    private let flap: FlapClock
-    private let menuContent: MenuContent
-
-    init() {
-        let monitor = ProcessMonitor()
-        let settings = MeterSettings()
-        self.monitor = monitor
-        self.settings = settings
-        flap = FlapClock(monitor: monitor, settings: settings)
-        menuContent = MenuContent(monitor: monitor, settings: settings)
+@MainActor
+struct KilldeerApp {
+    static func main() {
+        let app = NSApplication.shared
+        app.appearance = NSAppearance(named: .darkAqua)
+        let delegate = KilldeerDelegate()
+        app.delegate = delegate
+        app.setActivationPolicy(.accessory)
+        app.mainMenu = makeMainMenu()
+        withExtendedLifetime(delegate) { app.run() }
     }
 
-    var body: some Scene {
-        MenuBarExtra {
-            KilldeerMenu(monitor: monitor, content: menuContent, loginItem: loginItem, settings: settings)
-        } label: {
-            MenuBarLabel(monitor: monitor, settings: settings, flap: flap)
-        }
-        .menuBarExtraStyle(.menu)
+    static func makeMainMenu() -> NSMenu {
+        let mainMenu = NSMenu()
+        let application = mainMenu.addItem(withTitle: "Killdeer", action: nil, keyEquivalent: "")
+        let appMenu = NSMenu(title: "Killdeer")
+        appMenu.addItem(withTitle: "Quit Killdeer", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        application.submenu = appMenu
+
+        // An accessory app does not show this menu bar, but AppKit still
+        // routes key equivalents to the focused text editor through it.
+        let editItem = mainMenu.addItem(withTitle: "Edit", action: nil, keyEquivalent: "")
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Undo", action: NSSelectorFromString("undo:"), keyEquivalent: "z")
+        let redo = edit.addItem(withTitle: "Redo", action: NSSelectorFromString("redo:"), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = edit
+        return mainMenu
     }
 }
 
-private struct MenuBarLabel: View {
-    @ObservedObject var monitor: ProcessMonitor
-    @ObservedObject var settings: MeterSettings
-    @ObservedObject var flap: FlapClock
+@MainActor
+private final class KilldeerDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+    private let monitor = ProcessMonitor()
+    private let settings = MeterSettings()
+    private let agentSettings = AgentSettings()
+    private lazy var chat = AgentChat(monitor: monitor, settings: agentSettings)
+    private let loginItem = LoginItemController()
+    private lazy var item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    private let images = MeterImageCache()
+    private lazy var flap = FlapClock(monitor: monitor, settings: settings)
+    private var subscriptions = Set<AnyCancellable>()
+    private lazy var popover: NSPopover = {
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.appearance = NSAppearance(named: .darkAqua)
+        popover.delegate = self
+        popover.contentViewController = NSHostingController(rootView: DashboardView(
+            monitor: monitor, settings: settings,
+            chat: chat, agentSettings: agentSettings
+        ))
+        return popover
+    }()
 
-    // The pictures already drawn, by what they show. The label is rebuilt on
-    // every published change from the monitor, several of which come with
-    // each reading, and rasterising the glyph for each would redraw the same
-    // picture several times over. See MeterImageCache for how many keys
-    // each style makes.
-    @MainActor private static let images = MeterImageCache()
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        item.button?.target = self
+        item.button?.action = #selector(statusItemClicked)
+        item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        for publisher in [monitor.objectWillChange, settings.objectWillChange, flap.objectWillChange] {
+            publisher.receive(on: RunLoop.main)
+                .sink { [weak self] _ in self?.updateMeter() }
+                .store(in: &subscriptions)
+        }
+        updateMeter()
+    }
 
-    var body: some View {
-        // Colour is the warning signal, as DESIGN.md asks for: whatever the
-        // style, the picture stays itself and turns red. Swapping in a
-        // warning triangle would put a second, unrelated shape in the menu
-        // bar for the state that matters most, which is the worst moment to
-        // make someone re-read the icon. The load is the picture's shape, and
-        // only ever changes how full it is.
+    private func updateMeter() {
         let frame = MeterFrame(
             style: settings.style,
             monitor: monitor,
@@ -60,244 +83,47 @@ private struct MenuBarLabel: View {
             flapFrame: settings.style.isAnimated ? flap.frame : 0,
             warning: monitor.isWarning
         )
-        Image(nsImage: Self.images.image(for: frame))
-            .accessibilityLabel(monitor.accessibilityLabel(
-                order: settings.drawableOrder(temperatureAvailable: monitor.temperatureAvailable)
-            ))
+        item.button?.image = images.image(for: frame)
+        item.button?.setAccessibilityLabel(monitor.accessibilityLabel(
+            order: settings.drawableOrder(temperatureAvailable: monitor.temperatureAvailable)
+        ))
     }
-}
 
-private struct KilldeerMenu: View {
-    /// For the actions only. What the menu shows comes from `content`, which
-    /// holds still while the menu is open; observing the monitor here would
-    /// rebuild the menu on every reading.
-    let monitor: ProcessMonitor
-    @ObservedObject var content: MenuContent
-    @ObservedObject var loginItem: LoginItemController
-    @ObservedObject var settings: MeterSettings
-
-    var body: some View {
-        Text(content.snapshot.statusText)
-
-        // All of them, whatever the style has room for: the picture shows
-        // the first one or two, and this is where the rest are.
-        ForEach(content.snapshot.parameterLines, id: \.self) { line in
-            Text(line)
-        }
-
-        if let strainText = content.snapshot.strainText {
-            Text(strainText)
-        }
-
-        Button("Scan Now") {
-            monitor.scanNow()
-        }
-        .disabled(content.snapshot.isScanning)
-
-        if !content.snapshot.findings.isEmpty {
-            Divider()
-            ForEach(content.snapshot.findings, id: \.process.identity) { finding in
-                Button {
-                    monitor.toggleSelection(finding.process.identity)
-                } label: {
-                    let selected = content.snapshot.selected.contains(finding.process.identity)
-                    Text("\(selected ? "✓" : "  ") \(finding.process.name) — PID \(finding.process.identity.pid), \(finding.cpuPercent, specifier: "%.1f")% CPU")
-                }
-            }
-
-            Menu("Kill Selected…") {
-                Button("Confirm Kill \(content.snapshot.selected.count) Process\(content.snapshot.selected.count == 1 ? "" : "es")") {
-                    monitor.killSelected()
-                }
-            }
-            .disabled(content.snapshot.selected.isEmpty || content.snapshot.isWorking)
-        }
-
-        if !content.snapshot.topProcesses.isEmpty {
-            Divider()
-            Text("Top Processes")
-            // Every process, not only Chrome and not only runaways: this is
-            // the answer to "what is using the CPU" before anything crosses
-            // the runaway line. Kill sits one level down, as it does for the
-            // Chrome instances, so reading the list cannot end a process.
-            ForEach(content.snapshot.topProcesses, id: \.process.identity) { finding in
-                Menu("\(finding.process.name) — \(finding.cpuPercent, specifier: "%.1f")% CPU") {
-                    Text("PID \(finding.process.identity.pid)")
-                    if !finding.process.executablePath.isEmpty {
-                        Text(finding.process.executablePath)
-                    }
-                    Button("Kill PID \(finding.process.identity.pid)") {
-                        monitor.killProcess(finding)
-                    }
-                    .disabled(content.snapshot.isWorking)
-                }
-            }
-        }
-
-        Divider()
-
-        if !content.snapshot.chromeInstances.isEmpty {
-            Menu("Chrome Instances (\(content.snapshot.chromeInstances.count))") {
-                // A submenu per instance rather than a flat list: the summary
-                // line is already long, and kill has to sit behind a second
-                // press so a mis-click cannot take down a browser full of tabs.
-                ForEach(content.snapshot.chromeInstances, id: \.id) { instance in
-                    Menu(instance.menuSummary) {
-                        if let directory = instance.userDataDirectory {
-                            Text(directory)
-                        }
-                        if let launchedBy = instance.launchedBy {
-                            Text("Launched by \(launchedBy)")
-                        }
-                        if !instance.claudeInChromeDevices.isEmpty {
-                            Divider()
-                            Text("Claude in Chrome ID (click to copy)")
-                            ForEach(instance.claudeInChromeDevices, id: \.profileDirectory) { device in
-                                Button(device.menuText) {
-                                    NSPasteboard.general.clearContents()
-                                    NSPasteboard.general.setString(device.deviceID, forType: .string)
-                                }
-                            }
-                            Divider()
-                        }
-                        if instance.isOrphaned {
-                            // One button per stray: the row groups helpers that
-                            // have nothing to do with each other beyond having
-                            // lost the same kind of browser.
-                            ForEach(instance.helpers, id: \.identity) { helper in
-                                Button("Kill PID \(helper.identity.pid) — \(helper.role.displayName)") {
-                                    monitor.killChromeProcess(helper)
-                                }
-                                .disabled(content.snapshot.isWorking)
-                            }
-                        } else {
-                            Button("Kill \(instance.displayName)") {
-                                monitor.killChromeInstance(instance)
-                            }
-                            .disabled(content.snapshot.isWorking)
-                        }
-                    }
-                }
-            }
-        }
-
-        Menu("Clean Orphan Chrome…") {
-            Text("Scans for disconnected Chrome helpers")
-            Button("Scan and Terminate Orphans") {
-                monitor.cleanOrphanChrome()
-            }
-        }
-        .disabled(content.snapshot.isWorking)
-
-        if !content.snapshot.agentInstances.isEmpty {
-            Menu("AI Agents (\(content.snapshot.agentInstances.count))") {
-                ForEach(content.snapshot.agentInstances, id: \.id) { instance in
-                    AgentInstanceMenu(instance: instance, monitor: monitor, isWorking: content.snapshot.isWorking)
-                }
-            }
-        }
-
-        Divider()
-
-        if loginItem.isAvailable {
-            Toggle("Start at Login", isOn: Binding(
-                get: { loginItem.isEnabled },
-                set: { loginItem.setEnabled($0) }
-            ))
-
-            // Registering an app the user has previously denied does not fail;
-            // it leaves the service waiting for approval that can only be given
-            // in System Settings. Without this the toggle would simply refuse
-            // to stay on, with nothing said about why.
-            if loginItem.status == .requiresApproval {
-                Button("Approve in System Settings…") {
-                    loginItem.openSystemSettings()
-                }
-            }
-
-            if let error = loginItem.lastError {
-                Text("Start at Login failed: \(error)")
-            }
-        }
-
-        Button("Activity Monitor") {
-            monitor.openActivityMonitor()
-        }
-
-        // The style here as well as in the settings window: switching is the
-        // one setting that is tried a few times before it settles, and the
-        // menu is where the result is.
-        Menu("Menu Bar Style") {
-            ForEach(MeterStyle.allCases, id: \.self) { style in
-                Button {
-                    settings.style = style
-                } label: {
-                    Text("\(settings.style == style ? "✓" : "  ") \(style.displayName)")
-                }
-            }
-        }
-
-        Button("Settings…") {
-            SettingsWindow.show(settings: settings, monitor: monitor)
-        }
-
-        // Killdeer's menu has no About item to sit under, so this goes with
-        // the other app-level entries just above Quit.
-        Button("Third-Party Licenses…") {
-            LicenseWindow.show()
-        }
-
-        Button("Quit") {
-            NSApplication.shared.terminate(nil)
-        }
-    }
-}
-
-/// One agent session: what it is and where, then its processes.
-private struct AgentInstanceMenu: View {
-    let instance: AgentInstance
-    let monitor: ProcessMonitor
-    let isWorking: Bool
-
-    /// Rows listed before the rest are folded into a count. A session that
-    /// started a browser has dozens of processes, and a submenu taller than
-    /// the screen scrolls.
-    private static let processLimit = 12
-
-    var body: some View {
-        Menu(instance.menuSummary) {
-            if let directory = instance.workingDirectory {
-                Text(directory)
-            }
-            Text(details)
-            Divider()
-            let listed = instance.listedProcesses(limit: Self.processLimit)
-            // Kill sits one level down, as it does for Top Processes, so
-            // reading the list cannot end a process. There is no button for
-            // the whole session: ending the agent's own row does that, and
-            // the agent decides what to do with what it started.
-            ForEach(listed.shown, id: \.identity) { process in
-                Menu(process.menuSummary) {
-                    Text("PID \(process.identity.pid)")
-                    if !process.snapshot.executablePath.isEmpty {
-                        Text(process.snapshot.executablePath)
-                    }
-                    Button("Kill PID \(process.identity.pid)") {
-                        monitor.killAgentProcess(process)
-                    }
-                    .disabled(isWorking)
-                }
-            }
-            if listed.hidden > 0 {
-                Text("+ \(listed.hidden) more")
-            }
+    @objc private func statusItemClicked() {
+        guard let button = item.button else { return }
+        if let event = NSApp.currentEvent,
+           event.type == .rightMouseUp || (event.type == .leftMouseUp && event.modifierFlags.contains(.control)) {
+            popover.performClose(nil)
+            item.menu = StatusMenu.make(monitor: monitor, settings: settings, agentSettings: agentSettings,
+                                        loginItem: loginItem)
+            button.performClick(nil)
+            item.menu = nil
+        } else if popover.isShown {
+            popover.performClose(nil)
+        } else {
+            showDashboard()
         }
     }
 
-    private var details: String {
-        var parts = ["PID \(instance.root.identity.pid)"]
-        if let launchedBy = instance.launchedBy { parts.append("launched by \(launchedBy)") }
-        parts.append("started \(ChromeFormatting.relativeTime(instance.startTime))")
-        return parts.joined(separator: " — ")
+    private func showDashboard() {
+        guard !popover.isShown, let button = item.button else { return }
+        let screen = (button.window?.screen ?? NSScreen.main)?.visibleFrame.size
+            ?? NSSize(width: 1280, height: 800)
+        popover.contentSize = NSSize(width: min(1400, screen.width - 32),
+                                     height: min(820, screen.height - 48))
+        NSApp.activate()
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        chat.stop()
+    }
+
+    func popoverDidShow(_ notification: Notification) {
+        monitor.setDashboardVisible(true)
+    }
+
+    func popoverWillClose(_ notification: Notification) {
+        monitor.setDashboardVisible(false)
     }
 }

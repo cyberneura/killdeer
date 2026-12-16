@@ -27,8 +27,22 @@ final class ProcessMonitor: ObservableObject {
     @Published private(set) var strain = SystemStrain()
     @Published private(set) var chromeInstances: [ChromeInstance] = []
     @Published private(set) var agentInstances: [AgentInstance] = []
-    /// The busiest processes of the last scan, runaway or not.
-    @Published private(set) var topProcesses: [ProcessFinding] = []
+    /// Every process returned by the last successful scan.
+    @Published private(set) var processes: [ProcessFinding] = []
+
+    struct MenuProcessScan {
+        let date: Date
+        let instant: ContinuousClock.Instant
+        let top: [ProcessFinding]
+        let runaways: [ProcessFinding]
+
+        var permitsTermination: Bool {
+            instant.duration(to: ContinuousClock().now) <= .seconds(30)
+        }
+    }
+
+    /// Retain only the menu rows after the dashboard closes.
+    private(set) var lastProcessScan: MenuProcessScan?
 
     private let detector = ProcessDetector()
     private let chromeInspector = ChromeInspector()
@@ -43,9 +57,11 @@ final class ProcessMonitor: ObservableObject {
     /// `ProcessInfo.systemUptime` at the sample `previousCPUTicks` came from.
     private var previousCPUSampleUptime: TimeInterval?
     private var thermalObserver: NSObjectProtocol?
-    let pollingInterval: TimeInterval
+    @Published private(set) var pollingInterval: TimeInterval
+    @Published private(set) var processScanDate: Date?
     private var pollingTask: Task<Void, Never>?
     private var runningScan: Task<Void, Never>?
+    private(set) var isDashboardVisible = false
     private var knownRunawayPIDs: Set<pid_t> = []
 
     var hasRunaways: Bool { !findings.isEmpty }
@@ -85,19 +101,28 @@ final class ProcessMonitor: ObservableObject {
             Task { @MainActor in self?.updateStrain() }
         }
         updateStrain()
+        startPolling()
+    }
+
+    func setPollingInterval(_ interval: TimeInterval) {
+        guard let interval = Self.usableInterval(interval), interval != pollingInterval else { return }
+        UserDefaults.standard.set(interval, forKey: "pollingInterval")
+        pollingInterval = interval
+        startPolling()
+    }
+
+    private func startPolling() {
+        pollingTask?.cancel()
         pollingTask = Task { [weak self] in
             guard let self else { return }
             await self.refreshSystemStats()
-            await self.scan()
             while !Task.isCancelled {
                 let delay = UInt64(self.pollingInterval * 1_000_000_000)
                 try? await Task.sleep(nanoseconds: delay)
                 guard !Task.isCancelled else { break }
-                // Ahead of scan, and outside it: scan returns early while a
-                // termination is in flight, and the figures should keep moving
-                // through exactly that.
                 await self.refreshSystemStats()
-                await self.scan()
+                guard !Task.isCancelled else { break }
+                self.startScan()
             }
         }
     }
@@ -109,7 +134,28 @@ final class ProcessMonitor: ObservableObject {
 
     func scanNow() {
         terminationError = nil
-        Task { await scan() }
+        startScan()
+    }
+
+    func setDashboardVisible(_ visible: Bool) {
+        guard visible != isDashboardVisible else { return }
+        isDashboardVisible = visible
+        if visible {
+            // If the panel was reopened while cancellation was unwinding,
+            // wait for that worker to release the scan slot first.
+            Task {
+                await runningScan?.value
+                startScan()
+            }
+        } else {
+            runningScan?.cancel()
+            processScanDate = nil
+            processes = []
+            findings = []
+            chromeInstances = []
+            agentInstances = []
+            lastError = nil
+        }
     }
 
     func toggleSelection(_ identity: ProcessIdentity) {
@@ -121,67 +167,17 @@ final class ProcessMonitor: ObservableObject {
     }
 
     func killSelected() {
-        let targets = findings.filter { selected.contains($0.process.identity) }
+        guard let scan = lastProcessScan, scan.permitsTermination else { return }
+        let targets = scan.runaways.map(\.process.identity).filter { selected.contains($0) }
         terminate(targets)
     }
 
-    func cleanOrphanChrome() {
-        guard !isWorking else { return }
-        isWorking = true
-        lastError = nil
-        terminationError = nil
-        Task {
-            var failure: String?
-            do {
-                let orphans = try await Task.detached { [detector] in
-                    try detector.sample().filter(\.isOrphanChromeHelper)
-                }.value
-                try await terminateInBackground(orphans)
-            } catch {
-                failure = error.localizedDescription
-            }
-            // Cleared before the refresh, not after: scan returns early while a
-            // termination is in flight, so scanning first would leave the menu
-            // listing what was just killed until the next poll — long enough to
-            // press it again and be told the process no longer exists.
-            isWorking = false
-            await refresh(reporting: failure)
-        }
-    }
-
-    /// Signals only the browser process. Chrome shuts its own helpers down on
-    /// exit, and killing them first makes it report a crash on next launch.
-    ///
-    /// Takes no orphan row: those group unrelated strays under one heading, so
-    /// there is no single process that stands for the row. The menu offers
-    /// those one at a time through `killChromeProcess` instead.
-    func killChromeInstance(_ instance: ChromeInstance) {
-        guard let browser = instance.browser else { return }
-        killChromeProcess(browser)
-    }
-
     func killProcess(_ finding: ProcessFinding) {
-        terminate([finding])
+        killProcess(finding.process)
     }
 
-    func killAgentProcess(_ process: AgentProcess) {
-        terminate([ProcessFinding(
-            process: process.snapshot,
-            cpuPercent: process.cpuPercent,
-            isOrphanChromeHelper: false,
-            score: 0,
-            reasons: []
-        )])
-    }
-
-    func killChromeProcess(_ process: ChromeProcess) {
-        terminate([ProcessFinding(
-            process: process.snapshot,
-            cpuPercent: process.cpuPercent,
-            isOrphanChromeHelper: false,
-            score: 0,
-            reasons: []
-        )])
+    func killProcess(_ snapshot: ProcessSnapshot) {
+        terminate([snapshot.identity])
     }
 
     func openActivityMonitor() {
@@ -205,11 +201,12 @@ final class ProcessMonitor: ObservableObject {
     private func refreshSystemStats() async {
         let reader = temperatureReader
         let sample = await Task.detached {
-            (ticks: CPULoad.sample(), uptime: ProcessInfo.processInfo.systemUptime,
+            (date: Date(), ticks: CPULoad.sample(), uptime: ProcessInfo.processInfo.systemUptime,
              cores: CPULoad.sampleCores(), sensors: reader.readings(),
              memory: MemoryStats.sampleMemory(), swap: MemoryStats.sampleSwap())
         }.value
 
+        guard !Task.isCancelled else { return }
         var current = readings
         // This poll's own figure for the history. The CPU figure in readings
         // keeps the last good one when a sample fails, which suits the menu
@@ -241,7 +238,7 @@ final class ProcessMonitor: ObservableObject {
         readings = current
         var polled = current
         polled.cpuPercent = polledCPUPercent
-        history.append(polled)
+        history.append(polled, at: sample.date)
 
         _ = peggedCPU.update(cpuPercent: polledCPUPercent, interval: elapsed)
         updateStrain()
@@ -261,87 +258,94 @@ final class ProcessMonitor: ObservableObject {
     }
 
     private func refresh(reporting failure: String?) async {
-        await scan()
+        await runningScan?.value
+        startScan()
+        await runningScan?.value
         terminationError = failure
     }
 
-    /// Scans are serialised rather than skipped.
-    ///
-    /// A periodic scan that took its snapshots before a kill is about to
-    /// publish what was just terminated. Turning the post-kill refresh away
-    /// because that one is still running would leave the menu offering a
-    /// process that no longer exists until the next poll.
-    private func scan() async {
-        if let running = runningScan { await running.value }
-        guard !isWorking else { return }
-        let task = Task { @MainActor [weak self] in
-            guard let self else { return }
-            await self.performScan()
-        }
-        runningScan = task
-        await task.value
-        if runningScan == task { runningScan = nil }
-    }
-
-    private func performScan() async {
+    private func startScan() {
+        guard isDashboardVisible, runningScan == nil, !isWorking else { return }
         isScanning = true
         lastError = nil
-        do {
-            // One sample feeds every view. Sampling again would add another
-            // one-second measurement window to every poll.
-            let result = try await Task.detached { [detector, chromeInspector, agentInspector] in
-                let all = try detector.sample()
-                return (
-                    runaways: all.filter(\.isRunaway),
-                    top: TopProcesses.select(from: all),
-                    chrome: chromeInspector.instances(from: all),
-                    agents: agentInspector.instances(from: all)
-                )
-            }.value
-            chromeInstances = result.chrome
-            agentInstances = result.agents
-            topProcesses = result.top
-            let sampled = result.runaways
-            let currentPIDs = Set(sampled.map { $0.process.identity.pid })
-            let newPIDs = currentPIDs.subtracting(knownRunawayPIDs)
-            findings = sampled
-            selected.formIntersection(Set(sampled.map(\.process.identity)))
-            knownRunawayPIDs = currentPIDs
-            if !newPIDs.isEmpty { postNotification(count: newPIDs.count) }
-        } catch {
-            lastError = error.localizedDescription
+        let worker = Task.detached { [detector, chromeInspector, agentInspector] in
+            let all = try await detector.sampleAsync()
+            let chrome = chromeInspector.instances(from: all)
+            try Task.checkCancellation()
+            let agents = agentInspector.instances(from: all)
+            return (all, chrome, agents)
         }
-        isScanning = false
+        runningScan = Task {
+            defer {
+                runningScan = nil
+                isScanning = false
+            }
+            do {
+                let (all, chrome, agents) = try await withTaskCancellationHandler {
+                    try await worker.value
+                } onCancel: {
+                    worker.cancel()
+                }
+                try Task.checkCancellation()
+                chromeInstances = chrome
+                agentInstances = agents
+                processes = all
+                let sampled = all.filter(\.isRunaway)
+                let currentPIDs = Set(sampled.map { $0.process.identity.pid })
+                let newPIDs = currentPIDs.subtracting(knownRunawayPIDs)
+                findings = sampled
+                selected.formIntersection(Set(sampled.map(\.process.identity)))
+                knownRunawayPIDs = currentPIDs
+                let scanDate = Date()
+                lastProcessScan = MenuProcessScan(
+                    date: scanDate, instant: ContinuousClock().now,
+                    top: TopProcesses.select(from: all), runaways: sampled
+                )
+                processScanDate = scanDate
+                if !newPIDs.isEmpty { postNotification(count: newPIDs.count) }
+            } catch {
+                if !Task.isCancelled { lastError = error.localizedDescription }
+            }
+        }
     }
 
-    private func terminate(_ targets: [ProcessFinding]) {
+    private func terminate(_ targets: [ProcessIdentity]) {
         guard !targets.isEmpty, !isWorking else { return }
         isWorking = true
         lastError = nil
         terminationError = nil
         Task {
-            var failure: String?
-            do {
-                try await terminateInBackground(targets)
-                selected.removeAll()
-            } catch {
-                failure = error.localizedDescription
+            let results = await Task.detached {
+                let terminator = ProcessTerminator()
+                var removed: Set<ProcessIdentity> = []
+                var failures: [String] = []
+                for identity in targets {
+                    do {
+                        try terminator.terminate(identity)
+                        removed.insert(identity)
+                    } catch KilldeerError.processDisappeared, KilldeerError.processRecycled {
+                        removed.insert(identity)
+                    } catch {
+                        failures.append(error.localizedDescription)
+                    }
+                }
+                return (removed, failures)
+            }.value
+            // An earlier scan can publish a snapshot taken before termination.
+            await runningScan?.value
+            if let scan = lastProcessScan {
+                lastProcessScan = MenuProcessScan(
+                    date: scan.date, instant: scan.instant,
+                    top: scan.top.filter { !results.0.contains($0.process.identity) },
+                    runaways: scan.runaways.filter { !results.0.contains($0.process.identity) }
+                )
             }
-            // See cleanOrphanChrome: the refresh has to happen with isWorking
-            // already cleared. A failure is refreshed too, since the usual
-            // reason to fail is that the process went away on its own.
+            selected.subtract(results.0)
+            let failure = results.1.isEmpty ? nil : results.1.joined(separator: "; ")
+            // A failed termination also refreshes because the process may have exited on its own.
             isWorking = false
             await refresh(reporting: failure)
         }
-    }
-
-    private func terminateInBackground(_ targets: [ProcessFinding]) async throws {
-        try await Task.detached {
-            let terminator = ProcessTerminator()
-            for finding in targets {
-                try terminator.terminate(finding.process.identity)
-            }
-        }.value
     }
 
     /// UNUserNotificationCenter raises an uncaught exception when the process
@@ -374,20 +378,20 @@ final class ProcessMonitor: ObservableObject {
     private static func configuredPollingInterval() -> TimeInterval {
         let arguments = CommandLine.arguments
         if let index = arguments.firstIndex(of: "--interval"), arguments.indices.contains(index + 1),
-           let value = usableInterval(arguments[index + 1]) {
+           let raw = TimeInterval(arguments[index + 1]), let value = usableInterval(raw) {
             return value
         }
         if let raw = ProcessInfo.processInfo.environment["KILLDEER_INTERVAL"],
-           let value = usableInterval(raw) {
+           let interval = TimeInterval(raw), let value = usableInterval(interval) {
             return value
         }
-        return 10
+        return usableInterval(UserDefaults.standard.double(forKey: "pollingInterval")) ?? 10
     }
 
     /// At most a day. The sleep converts the interval to nanoseconds in a
     /// UInt64, which traps for infinity and for anything past about 584 years.
-    private static func usableInterval(_ raw: String) -> TimeInterval? {
-        guard let value = TimeInterval(raw), value.isFinite, value > 0, value <= 86_400 else { return nil }
+    private static func usableInterval(_ value: TimeInterval) -> TimeInterval? {
+        guard value.isFinite, (0.1...86_400).contains(value) else { return nil }
         return value
     }
 }

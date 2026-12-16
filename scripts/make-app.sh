@@ -3,7 +3,7 @@
 #
 # SwiftPM produces bare executables, so the .app around them is assembled here:
 # the universal binaries, packaging/icons/{icon.icns,Assets.car}, and
-# packaging/Info.plist with the version filled in from the VERSION file.
+# packaging/Info.plist with the version and build time filled in.
 #
 #   scripts/make-app.sh                        # unsigned; for local use
 #   scripts/make-app.sh --sign "Developer ID Application: ..."
@@ -36,6 +36,12 @@ done
 VERSION=$(tr -d '[:space:]' < VERSION)
 if [ -z "$VERSION" ]; then
   echo "Error: VERSION is empty." >&2
+  exit 1
+fi
+
+BUILD_EPOCH=${SOURCE_DATE_EPOCH-$(date +%s)}
+if [[ ! "$BUILD_EPOCH" =~ ^[0-9]+$ ]]; then
+  echo "Error: SOURCE_DATE_EPOCH must be a nonnegative integer." >&2
   exit 1
 fi
 
@@ -86,6 +92,7 @@ cp packaging/icons/icon.icns packaging/icons/Assets.car "$APP/Contents/Resources
 # The guard is narrowed the same way, or the comment would trip it every time.
 sed "s|<string>__VERSION__</string>|<string>${VERSION}</string>|g" \
   packaging/Info.plist > "$APP/Contents/Info.plist"
+plutil -insert KilldeerBuildEpoch -integer "$BUILD_EPOCH" "$APP/Contents/Info.plist"
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
 if grep -q "<string>__VERSION__</string>" "$APP/Contents/Info.plist"; then
   echo "Error: the version placeholder is still in the Info.plist." >&2
