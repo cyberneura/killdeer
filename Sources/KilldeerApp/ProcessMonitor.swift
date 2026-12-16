@@ -32,11 +32,12 @@ final class ProcessMonitor: ObservableObject {
 
     struct MenuProcessScan {
         let date: Date
+        let instant: ContinuousClock.Instant
         let top: [ProcessFinding]
         let runaways: [ProcessFinding]
 
         var permitsTermination: Bool {
-            Date().timeIntervalSince(date) <= 30
+            instant.duration(to: ContinuousClock().now) <= .seconds(30)
         }
     }
 
@@ -296,7 +297,10 @@ final class ProcessMonitor: ObservableObject {
                 selected.formIntersection(Set(sampled.map(\.process.identity)))
                 knownRunawayPIDs = currentPIDs
                 let scanDate = Date()
-                lastProcessScan = MenuProcessScan(date: scanDate, top: TopProcesses.select(from: all), runaways: sampled)
+                lastProcessScan = MenuProcessScan(
+                    date: scanDate, instant: ContinuousClock().now,
+                    top: TopProcesses.select(from: all), runaways: sampled
+                )
                 processScanDate = scanDate
                 if !newPIDs.isEmpty { postNotification(count: newPIDs.count) }
             } catch {
@@ -331,7 +335,7 @@ final class ProcessMonitor: ObservableObject {
             await runningScan?.value
             if let scan = lastProcessScan {
                 lastProcessScan = MenuProcessScan(
-                    date: scan.date,
+                    date: scan.date, instant: scan.instant,
                     top: scan.top.filter { !results.0.contains($0.process.identity) },
                     runaways: scan.runaways.filter { !results.0.contains($0.process.identity) }
                 )
