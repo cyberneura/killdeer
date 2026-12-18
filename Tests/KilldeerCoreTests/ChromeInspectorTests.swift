@@ -606,6 +606,22 @@ final class ChromeInspectorTests: XCTestCase {
         XCTAssertTrue(rows.contains { $0["remoteDebuggingPort"] is NSNull })
     }
 
+    func testAnotherUsersBrowserIsLeftOut() {
+        let mine = finding(pid: 40, parent: 1, name: "Google Chrome", args: [chromePath])
+        let theirs = ProcessFinding(
+            process: ProcessSnapshot(
+                identity: ProcessIdentity(pid: 50, startTime: Date(timeIntervalSince1970: 1000)),
+                parentPID: 1, name: "Google Chrome", executablePath: chromePath, arguments: [],
+                totalCPUTimeNanoseconds: 0, userID: 502, canTerminate: false, isReadThroughPS: true
+            ),
+            cpuPercent: 1, isOrphanChromeHelper: false, score: 0, reasons: []
+        )
+
+        let instances = ChromeInspector(catalog: catalog(), claudeInChrome: noDisk).instances(from: [mine, theirs])
+
+        XCTAssertEqual(instances.compactMap { $0.browser?.identity.pid }, [40])
+    }
+
     private let chromePath = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
     private let helperPath = "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper"
     private let crashpadPath = "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Helpers/chrome_crashpad_handler"

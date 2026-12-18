@@ -20,6 +20,20 @@ public struct ProcessSnapshot: Sendable {
     public let arguments: [String]
     public let totalCPUTimeNanoseconds: UInt64
     public let residentMemoryBytes: UInt64
+    /// The user the process runs as (its effective user).
+    public let userID: uid_t
+    /// Whether this app is allowed to signal it. Decided from the real and
+    /// saved users, as `kill(2)` does, so a setuid tool the user started
+    /// counts as theirs even though it runs as root.
+    public let canTerminate: Bool
+    /// Killdeer could not read the process itself, as with another user's
+    /// process, so the CPU time and memory came from `ps`. The CPU time is in
+    /// hundredths of a second and the arguments are unknown.
+    public let isReadThroughPS: Bool
+    /// `ProcessInfo.systemUptime` when the CPU time was read, or 0 if unknown.
+    /// The two sources are read at different moments, so each process's CPU
+    /// percentage divides by the time between its own two readings.
+    public let sampledAt: TimeInterval
 
     public init(
         identity: ProcessIdentity,
@@ -28,7 +42,11 @@ public struct ProcessSnapshot: Sendable {
         executablePath: String = "",
         arguments: [String],
         totalCPUTimeNanoseconds: UInt64,
-        residentMemoryBytes: UInt64 = 0
+        residentMemoryBytes: UInt64 = 0,
+        userID: uid_t = getuid(),
+        canTerminate: Bool = true,
+        isReadThroughPS: Bool = false,
+        sampledAt: TimeInterval = 0
     ) {
         self.identity = identity
         self.parentPID = parentPID
@@ -37,6 +55,10 @@ public struct ProcessSnapshot: Sendable {
         self.arguments = arguments
         self.totalCPUTimeNanoseconds = totalCPUTimeNanoseconds
         self.residentMemoryBytes = residentMemoryBytes
+        self.userID = userID
+        self.canTerminate = canTerminate
+        self.isReadThroughPS = isReadThroughPS
+        self.sampledAt = sampledAt
     }
 }
 

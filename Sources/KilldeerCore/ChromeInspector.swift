@@ -162,18 +162,22 @@ public struct ChromeInspector: Sendable {
                 executablePath: finding.process.executablePath,
                 arguments: finding.process.arguments
             )
-            // The executable path is unreadable for a process owned by another
-            // user, as is the argv every other reported field comes from.
-            // Falling back to the process name would put a row of unknowns in
-            // the list for a browser that is not this user's to inspect or
-            // signal, which is outside Killdeer's same-user scope.
-            guard !commandLine.executablePath.isEmpty,
+            // Another user's process is read through `ps`, without the argv
+            // every reported field comes from. Its path alone would make it a
+            // browser row of this user's default profile, for a browser that is
+            // not this user's to inspect or signal: outside Killdeer's
+            // same-user scope.
+            guard !finding.process.isReadThroughPS, !commandLine.executablePath.isEmpty,
                   ChromeBrowserKind.detect(executablePath: commandLine.executablePath) != nil
             else { return nil }
             return ChromeProcess(snapshot: finding.process, commandLine: commandLine, cpuPercent: finding.cpuPercent)
         }
 
-        let byPID = Dictionary(findings.map { ($0.process.identity.pid, $0.process) }, uniquingKeysWith: { first, _ in first })
+        // Another user's processes stay out of the ancestry too, so that a
+        // helper's browser and a browser's launcher are found as they were
+        // before those processes were listed.
+        let byPID = Dictionary(findings.filter { !$0.process.isReadThroughPS }.map { ($0.process.identity.pid, $0.process) },
+                               uniquingKeysWith: { first, _ in first })
         let browsers = chromeProcesses.filter { $0.role == .browser }
         let browsersByPID = Dictionary(browsers.map { ($0.identity.pid, $0) }, uniquingKeysWith: { first, _ in first })
 

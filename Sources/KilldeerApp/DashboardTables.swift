@@ -36,8 +36,11 @@ struct InstanceRow: Identifiable {
         }
     }
 
+    /// Also asked again just before signalling, so a process this app may not
+    /// signal, such as a root child an agent started through sudo, is never
+    /// a target.
     func containsTerminationTarget(_ identity: ProcessIdentity) -> Bool {
-        terminationTargets.contains { $0.id == identity }
+        terminationTargets.contains { $0.id == identity && $0.snapshot.canTerminate }
     }
 
     init(chrome instance: ChromeInstance) {
@@ -264,7 +267,8 @@ struct ProcessTable: View {
         }.map(\.process.identity))
         let rows = displayRows(displayedProcesses, matching: matching)
         let target = rows.first { $0.id == selection }?.id
-        let canTerminate = target.map { id in processes.contains { $0.process.identity == id } } ?? false
+        let live = target.flatMap { id in processes.first { $0.process.identity == id } }
+        let canTerminate = live?.process.canTerminate ?? false
 
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 10) {
@@ -296,6 +300,10 @@ struct ProcessTable: View {
                 .fixedSize()
                 Button("Terminate") { pending = currentProcesses().first { $0.process.identity == target } }
                     .disabled(isWorking || !canTerminate)
+                    .help(live.flatMap { finding in
+                        finding.process.canTerminate ? nil
+                            : "Owned by \(UserNames.shared.displayName(for: finding.process.userID)); Killdeer cannot terminate it"
+                    } ?? "Terminate the selected process")
                     .fixedSize()
             }
             Table(rows, selection: $selection, sortOrder: $order) {
@@ -337,7 +345,8 @@ struct ProcessTable: View {
             set: { if !$0 { pending = nil } }
         ), presenting: pending) { finding in
             Button("Terminate", role: .destructive) {
-                if let current = currentProcesses().first(where: { $0.process.identity == finding.process.identity }) {
+                if let current = currentProcesses().first(where: { $0.process.identity == finding.process.identity }),
+                   current.process.canTerminate {
                     terminate(current)
                 }
             }
@@ -377,7 +386,7 @@ struct ProcessTable: View {
             let isMatch = matching?.contains(row.id) ?? true
             Text(row.name)
                 .foregroundStyle(isMatch ? (row.finding.isRunaway ? Color.orange : .primary) : .secondary)
-                .help([row.name, row.finding.process.executablePath]
+                .help([row.name, row.finding.process.executablePath, "User: \(UserNames.shared.displayName(for: row.finding.process.userID))"]
                     .filter { !$0.isEmpty }.joined(separator: "\n"))
         }
         .padding(.leading, CGFloat(min(row.depth, 12)) * 12)

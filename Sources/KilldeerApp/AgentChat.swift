@@ -347,12 +347,29 @@ final class AgentChat: ObservableObject {
         }
         lines.append("Process sample: \(processDate.ISO8601Format())")
         lines.append("Runaways: \(monitor.findings.count); Chrome instances: \(monitor.chromeInstances.count); AI agents: \(monitor.agentInstances.count)")
-        let topCPU = TopProcesses.select(from: monitor.processes, limit: 8, minimumCPUPercent: 0)
-        let topRAM = monitor.processes.sorted { $0.process.residentMemoryBytes > $1.process.residentMemoryBytes }.prefix(8)
+        let me = getuid()
+        let others = monitor.processes.filter { $0.process.userID != me }.count
+        let coarse = monitor.processes.filter(\.process.isReadThroughPS).count
+        let cores = ProcessInfo.processInfo.activeProcessorCount
+        lines.append("Processes sampled: \(monitor.processes.count), \(others) of them run as other users (system daemons, WindowServer)")
+        lines.append("Process CPU % is of one core: 100% is one full core, and \(cores) cores make \(cores * 100)%.")
+        if coarse > 0 {
+            lines.append("\(coarse) processes Killdeer cannot read itself were measured through ps: their CPU % moves in steps of about 1% and is approximate, more so under heavy load. Killdeer never counts them as runaways.")
+        }
+        let total = monitor.processes.reduce(0) { $0 + ($1.cpuPercent.isFinite ? $1.cpuPercent : 0) }
+        lines.append(String(format: "All sampled processes together: %.1f%% of one core, %.1f%% of the machine (over about one second, not the system figure's interval).", total, total / Double(max(cores, 1))))
+        lines.append("kernel_task is not measured. System CPU use well above that total can be kernel work, such as thermal throttling or heavy I/O, or processes that started during the sample (listed at 0%) or ended before it finished (not listed); the two figures also cover different intervals.")
+        lines.append("Columns: name | PID | user | CPU | resident memory | executable")
+        let topCPU = TopProcesses.select(from: monitor.processes, limit: 15, minimumCPUPercent: 0)
+        let topRAM = monitor.processes.sorted { $0.process.residentMemoryBytes > $1.process.residentMemoryBytes }.prefix(15)
+        // Arguments are left out: command lines can carry tokens and passwords.
         func row(_ finding: ProcessFinding) -> String {
-            let name = String(finding.process.name.prefix(100)).debugDescription
+            let process = finding.process
+            let name = String(process.name.prefix(100)).debugDescription
+            let user = UserNames.shared.displayName(for: process.userID)
             let cpu = String(format: "%.1f", finding.cpuPercent)
-            return "\(name) | \(cpu)% CPU | \(ChromeFormatting.memory(finding.process.residentMemoryBytes)) RSS"
+            let path = String(process.executablePath.prefix(200)).debugDescription
+            return "\(name) | \(process.identity.pid) | \(user) | \(cpu)% CPU | \(ChromeFormatting.memory(process.residentMemoryBytes)) RSS | \(path)"
         }
         lines += ["Top processes by CPU:"] + topCPU.map(row)
         lines += ["Top processes by resident memory:"] + topRAM.map(row)

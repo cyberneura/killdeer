@@ -60,7 +60,7 @@ enum StatusMenu {
             runaways.autoenablesItems = false
             for finding in snapshot.runaways {
                 let identity = finding.process.identity
-                let row = runaways.addAction(processTitle(finding), enabled: canTerminate) {
+                let row = runaways.addAction(processTitle(finding), enabled: canTerminate && finding.process.canTerminate) {
                     monitor.toggleSelection(identity)
                 }
                 row.state = monitor.selected.contains(identity) ? .on : .off
@@ -85,7 +85,8 @@ enum StatusMenu {
                 if !finding.process.executablePath.isEmpty {
                     details.addText(finding.process.executablePath)
                 }
-                details.addAction("Kill PID \(finding.process.identity.pid)", enabled: canTerminate) {
+                details.addAction("Kill PID \(finding.process.identity.pid)",
+                                  enabled: canTerminate && finding.process.canTerminate) {
                     if snapshot.permitsTermination { monitor.killProcess(finding) }
                 }
                 top.addSubmenu(processTitle(finding), details)

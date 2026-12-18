@@ -198,26 +198,11 @@ public struct RouteTraffic: Equatable, Sendable {
     /// Runs `nettop` once. Takes a fraction of a second of CPU, more on a
     /// machine with many routes, so the caller decides how often.
     public static func sample(timeout: TimeInterval = 5) -> RouteTraffic? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/nettop")
-        process.arguments = ["-m", "route", "-L", "1", "-n", "-x", "-J", "bytes_in,bytes_out"]
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
-        process.standardInput = FileHandle.nullDevice
-        do {
-            try process.run()
-        } catch {
-            return nil
-        }
-        let deadline = DispatchWorkItem { [process] in
-            if process.isRunning { process.terminate() }
-        }
-        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: deadline)
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        deadline.cancel()
-        guard process.terminationReason == .exit, process.terminationStatus == 0 else { return nil }
+        guard let data = ExternalCommand.output(
+            of: "/usr/bin/nettop",
+            arguments: ["-m", "route", "-L", "1", "-n", "-x", "-J", "bytes_in,bytes_out"],
+            timeout: timeout
+        ) else { return nil }
         return parse(nettopCSV: String(decoding: data, as: UTF8.self))
     }
 }
