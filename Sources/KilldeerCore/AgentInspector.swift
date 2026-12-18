@@ -210,7 +210,12 @@ public struct AgentInspector: Sendable {
         var kinds: [pid_t: AgentKind] = [:]
         for finding in findings {
             let process = finding.process
-            if let kind = AgentKind.detect(executablePath: process.executablePath, arguments: process.arguments) {
+            // Another user's agent is not this user's session, and without its
+            // arguments a tool started by the path of an agent would pass for
+            // one. Such processes can still belong to a session, as a root
+            // child started through sudo does.
+            if !process.isReadThroughPS,
+               let kind = AgentKind.detect(executablePath: process.executablePath, arguments: process.arguments) {
                 kinds[process.identity.pid] = kind
             }
         }
@@ -414,15 +419,25 @@ public enum ProcessLookup {
     /// which `ProcessEnumerator` reads everything else with, this answers for
     /// a process of another user too.
     public static func kernelProcess(_ pid: pid_t) -> KernelProcess? {
+        kernelEntry(pid).map { KernelProcess(parentPID: $0.kp_eproc.e_ppid, name: shortName(of: $0)) }
+    }
+
+    /// The kernel's process table entry for one PID, readable whoever owns it.
+    static func kernelEntry(_ pid: pid_t) -> kinfo_proc? {
         var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
         var info = kinfo_proc()
         var size = MemoryLayout<kinfo_proc>.stride
         // A PID that is gone is not an error: the call succeeds and writes
         // nothing.
         guard sysctl(&mib, u_int(mib.count), &info, &size, nil, 0) == 0, size > 0 else { return nil }
-        let name = withUnsafePointer(to: &info.kp_proc.p_comm) {
+        return info
+    }
+
+    /// The command name the kernel keeps, cut to 16 bytes.
+    static func shortName(of entry: kinfo_proc) -> String {
+        var entry = entry
+        return withUnsafePointer(to: &entry.kp_proc.p_comm) {
             $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXCOMLEN) + 1) { String(cString: $0) }
         }
-        return KernelProcess(parentPID: info.kp_eproc.e_ppid, name: name)
     }
 }

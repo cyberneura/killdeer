@@ -195,7 +195,8 @@ final class ProcessMonitor: ObservableObject {
 
     func killSelected() {
         guard let scan = lastProcessScan, scan.permitsTermination else { return }
-        let targets = scan.runaways.map(\.process.identity).filter { selected.contains($0) }
+        let targets = scan.runaways.filter(\.process.canTerminate).map(\.process.identity)
+            .filter { selected.contains($0) }
         terminate(targets)
     }
 
@@ -364,11 +365,14 @@ final class ProcessMonitor: ObservableObject {
                 chromeInstances = chrome
                 agentInstances = agents
                 processes = all
+                // Off the scan as well: a slow directory server must not hold
+                // the list back. Until a name is known the user shows as a number.
+                UserNames.shared.resolveInBackground(all.map(\.process.userID))
                 let sampled = all.filter(\.isRunaway)
                 let currentPIDs = Set(sampled.map { $0.process.identity.pid })
                 let newPIDs = currentPIDs.subtracting(knownRunawayPIDs)
                 findings = sampled
-                selected.formIntersection(Set(sampled.map(\.process.identity)))
+                selected.formIntersection(Set(sampled.filter(\.process.canTerminate).map(\.process.identity)))
                 knownRunawayPIDs = currentPIDs
                 let scanDate = Date()
                 lastProcessScan = MenuProcessScan(

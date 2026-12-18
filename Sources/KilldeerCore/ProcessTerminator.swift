@@ -11,6 +11,8 @@ public struct ProcessTerminator: Sendable {
     }
 
     public func terminate(_ identity: ProcessIdentity) throws {
+        // 0 and below address process groups, not one process.
+        guard identity.pid > 0 else { throw KilldeerError.signalFailed(identity.pid, SIGTERM, EINVAL) }
         try verify(identity)
         guard Darwin.kill(identity.pid, SIGTERM) == 0 else {
             if errno == ESRCH { return }

@@ -11,7 +11,7 @@ public struct ProcessDetector: Sendable {
         let first = try enumerator.snapshots()
         Thread.sleep(forTimeInterval: configuration.sampleInterval)
         let second = try enumerator.snapshots()
-        return findings(previous: first, current: second, elapsed: configuration.sampleInterval)
+        return findings(previous: first, current: Self.measurable(second, since: first), elapsed: configuration.sampleInterval)
     }
 
     public func sampleAsync(using enumerator: ProcessEnumerator = .init()) async throws -> [ProcessFinding] {
@@ -20,21 +20,55 @@ public struct ProcessDetector: Sendable {
         try await Task.sleep(for: .seconds(configuration.sampleInterval))
         let second = try enumerator.snapshots()
         try Task.checkCancellation()
-        return findings(previous: first, current: second, elapsed: configuration.sampleInterval)
+        return findings(previous: first, current: Self.measurable(second, since: first), elapsed: configuration.sampleInterval)
+    }
+
+    /// With no `ps` figures in the first snapshot (it failed), the second's
+    /// have nothing to compare with. Shown, they would read as idle however
+    /// busy the process is. A single snapshot used only for membership keeps
+    /// them, since no CPU figure is read from it.
+    static func measurable(_ current: [ProcessSnapshot], since previous: [ProcessSnapshot]) -> [ProcessSnapshot] {
+        previous.contains(where: \.isReadThroughPS) ? current : current.filter { !$0.isReadThroughPS }
     }
 
     public func findings(previous: [ProcessSnapshot], current: [ProcessSnapshot], elapsed: TimeInterval) -> [ProcessFinding] {
         let prior = Dictionary(uniqueKeysWithValues: previous.map { ($0.identity, $0) })
-        let byPID = Dictionary(uniqueKeysWithValues: current.map { ($0.identity.pid, $0) })
+        // Another user's processes stay out of the Chrome ancestry, as they
+        // did when they were not listed: a nameless browser of theirs must
+        // not count as the parent that keeps a helper of this user connected.
+        let byPID = Dictionary(uniqueKeysWithValues: current.filter { !$0.isReadThroughPS }.map { ($0.identity.pid, $0) })
 
         return current.map { process in
-            let oldCPU = prior[process.identity]?.totalCPUTimeNanoseconds ?? process.totalCPUTimeNanoseconds
+            // A reading from the other source is no baseline: `ps` rounds
+            // down to hundredths of a second, and the two are read apart.
+            // Nor is a pair where only one reading has a time: the scan
+            // stalled around the other, and any interval put in its place
+            // can be off by the whole stall. The process reads as idle for
+            // this scan rather than as busy as a guess makes it.
+            let previous = prior[process.identity].flatMap { previous -> ProcessSnapshot? in
+                guard previous.isReadThroughPS == process.isReadThroughPS,
+                      (previous.sampledAt > 0) == (process.sampledAt > 0)
+                else { return nil }
+                return previous
+            }
+            let oldCPU = previous?.totalCPUTimeNanoseconds ?? process.totalCPUTimeNanoseconds
             let delta = process.totalCPUTimeNanoseconds >= oldCPU ? process.totalCPUTimeNanoseconds - oldCPU : 0
-            let cpu = elapsed > 0 ? Double(delta) / (elapsed * 1_000_000_000) * 100 : 0
+            // Two known times that are not in order leave no time to divide
+            // by, which reads as 0% below.
+            // Snapshots made without times divide by the sample interval.
+            var seconds = elapsed
+            if let previous, previous.sampledAt > 0, process.sampledAt > 0 {
+                seconds = process.sampledAt - previous.sampledAt
+            }
+            let cpu = seconds > 0 ? Double(delta) / (seconds * 1_000_000_000) * 100 : 0
             let orphan = isDisconnectedChromeHelper(process, byPID: byPID)
             var score = 0
             var reasons: [String] = []
-            if cpu >= configuration.cpuThresholdPercent {
+            // Another user's process is listed but never called a runaway. It
+            // cannot be terminated from here, and its figure is approximate:
+            // when `ps` read it within the run is unknown, so a slow start
+            // under load stretches or squeezes the interval.
+            if !process.isReadThroughPS, cpu >= configuration.cpuThresholdPercent {
                 score += 50
                 reasons.append(String(format: "CPU %.1f%% >= %.1f%%", cpu, configuration.cpuThresholdPercent))
             }
@@ -54,8 +88,11 @@ public struct ProcessDetector: Sendable {
     /// Deliberately narrower than `ChromeInspector`, which recognises every
     /// Chromium-derived browser. Widening the ancestor test here would change
     /// which processes `clean-chrome` terminates.
+    ///
+    /// A process read through `ps` belongs to someone else and comes without
+    /// arguments, so whether it is a disconnected helper cannot be told.
     private func isDisconnectedChromeHelper(_ process: ProcessSnapshot, byPID: [pid_t: ProcessSnapshot]) -> Bool {
-        guard isChromeHelper(process) else { return false }
+        guard !process.isReadThroughPS, isChromeHelper(process) else { return false }
         return ProcessAncestry.nearestAncestor(of: process, byPID: byPID, matching: isChromeBrowser) == nil
     }
 

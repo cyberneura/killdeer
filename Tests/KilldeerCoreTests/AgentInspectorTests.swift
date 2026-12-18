@@ -105,6 +105,28 @@ final class AgentInspectorTests: XCTestCase {
         )
     }
 
+    func testAnotherUsersAgentIsNoSessionButTheirProcessCanBelongToOne() {
+        let theirs = readThroughPS(pid: 100, parent: 1, name: "codex", path: codex)
+        let mine = finding(pid: 110, parent: 100, name: "claude", path: claude, args: [claude])
+        let rootChild = readThroughPS(pid: 120, parent: 110, name: "make", path: "/usr/bin/make")
+
+        let instances = inspector().instances(from: [theirs, mine, rootChild])
+
+        XCTAssertEqual(instances.map(\.root.identity.pid), [110])
+        XCTAssertEqual(instances.first?.allProcesses.map(\.snapshot.identity.pid).sorted(), [110, 120])
+    }
+
+    private func readThroughPS(pid: pid_t, parent: pid_t, name: String, path: String) -> ProcessFinding {
+        ProcessFinding(
+            process: ProcessSnapshot(
+                identity: ProcessIdentity(pid: pid, startTime: Date(timeIntervalSince1970: TimeInterval(pid))),
+                parentPID: parent, name: name, executablePath: path, arguments: [],
+                totalCPUTimeNanoseconds: 0, userID: 0, canTerminate: false, isReadThroughPS: true
+            ),
+            cpuPercent: 0, isOrphanChromeHelper: false, score: 0, reasons: []
+        )
+    }
+
     func testAnAgentAndEverythingUnderItIsOneInstance() {
         // Arrange: a session with an MCP server and a shell running a build.
         let findings = [
