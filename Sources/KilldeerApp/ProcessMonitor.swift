@@ -3,6 +3,12 @@ import Foundation
 import KilldeerCore
 import UserNotifications
 
+/// A place the dashboard is shown in. Process scans run while any is open.
+enum DashboardViewer: Hashable {
+    case popover
+    case window
+}
+
 @MainActor
 final class ProcessMonitor: ObservableObject {
     @Published private(set) var findings: [ProcessFinding] = []
@@ -61,7 +67,23 @@ final class ProcessMonitor: ObservableObject {
     @Published private(set) var processScanDate: Date?
     private var pollingTask: Task<Void, Never>?
     private var runningScan: Task<Void, Never>?
-    private(set) var isDashboardVisible = false
+    /// The dashboards open now: the popover, the window, or both.
+    private var dashboardViewers: Set<DashboardViewer> = []
+    var isDashboardVisible: Bool { !dashboardViewers.isEmpty }
+    /// Whether anything shown needs the internet and LAN figures. Asked once
+    /// a poll with whether a dashboard is open; set by the app, which knows
+    /// the settings.
+    var wantsRouteTraffic: (_ dashboardVisible: Bool) -> Bool = { _ in false }
+    private var previousInterfaces: (uptime: TimeInterval, counts: [String: ByteCounts])?
+    private var previousRoutes: (uptime: TimeInterval, traffic: RouteTraffic)?
+    /// Kept apart from `previousRoutes`, so that a `nettop` that keeps failing,
+    /// or figures that are wanted, unwanted and wanted again, still run it only
+    /// once per gap.
+    private var lastRouteAttempt: TimeInterval?
+    /// `nettop` costs about a tenth of a second of CPU a run, several times
+    /// that on a loaded machine: run every poll at a short interval, the app
+    /// that watches the CPU would become one of its users.
+    private static let routeSampleGap: TimeInterval = 5
     private var knownRunawayPIDs: Set<pid_t> = []
 
     var hasRunaways: Bool { !findings.isEmpty }
@@ -137,9 +159,14 @@ final class ProcessMonitor: ObservableObject {
         startScan()
     }
 
-    func setDashboardVisible(_ visible: Bool) {
-        guard visible != isDashboardVisible else { return }
-        isDashboardVisible = visible
+    func setDashboardVisible(_ visible: Bool, for viewer: DashboardViewer) {
+        let wasVisible = isDashboardVisible
+        if visible {
+            dashboardViewers.insert(viewer)
+        } else {
+            dashboardViewers.remove(viewer)
+        }
+        guard isDashboardVisible != wasVisible else { return }
         if visible {
             // If the panel was reopened while cancellation was unwinding,
             // wait for that worker to release the scan slot first.
@@ -204,10 +231,17 @@ final class ProcessMonitor: ObservableObject {
 
     private func refreshSystemStats() async {
         let reader = temperatureReader
+        let wantsRoutes = wantsRouteTraffic(isDashboardVisible)
+        let now = ProcessInfo.processInfo.systemUptime
+        let sampleRoutes = wantsRoutes && (lastRouteAttempt.map { now - $0 >= Self.routeSampleGap } ?? true)
+        if sampleRoutes { lastRouteAttempt = now }
         let sample = await Task.detached {
             (date: Date(), ticks: CPULoad.sample(), uptime: ProcessInfo.processInfo.systemUptime,
              cores: CPULoad.sampleCores(), sensors: reader.readings(),
-             memory: MemoryStats.sampleMemory(), swap: MemoryStats.sampleSwap())
+             memory: MemoryStats.sampleMemory(), swap: MemoryStats.sampleSwap(),
+             load: LoadAverage.sample(), interfaces: InterfaceTraffic.sample(),
+             routes: sampleRoutes ? RouteTraffic.sample() : nil,
+             routeUptime: ProcessInfo.processInfo.systemUptime)
         }.value
 
         guard !Task.isCancelled else { return }
@@ -229,19 +263,55 @@ final class ProcessMonitor: ObservableObject {
         // figure covers the time since those, and so does this.
         let elapsed = previousCPUSampleUptime.map { sample.uptime - $0 } ?? 0
         if sample.ticks != nil { previousCPUSampleUptime = sample.uptime }
+        var polledCorePercents: [Double]?
         if let cores = sample.cores {
             if let previous = previousCoreTicks,
                let percents = CPULoad.corePercentages(from: previous, to: cores) {
                 corePercents = percents
+                polledCorePercents = percents
             }
             previousCoreTicks = cores
         }
         current.temperatureCelsius = TemperatureSelection.representative(from: sample.sensors)
         current.memory = sample.memory
         current.swap = sample.swap
+        current.loadAverage = sample.load
+        current.corePercents = polledCorePercents ?? current.corePercents
+        current.network = nil
+        if let interfaces = sample.interfaces {
+            if let previous = previousInterfaces {
+                current.network = NetworkRate.between(previous.counts, interfaces,
+                                                      seconds: sample.uptime - previous.uptime,
+                                                      wrapsAt: InterfaceTraffic.wrapsAt)
+            }
+            previousInterfaces = (sample.uptime, interfaces)
+        }
+        if !wantsRoutes {
+            // The time of the last run is kept, so that turning a chart off
+            // and on again cannot run nettop sooner than the gap allows.
+            previousRoutes = nil
+            current.internet = nil
+            current.lan = nil
+        } else if sampleRoutes {
+            // Between two runs the last figures stand, so that a graph at a
+            // short interval steps rather than breaking at every poll.
+            current.internet = nil
+            current.lan = nil
+            if let routes = sample.routes {
+                if let previous = previousRoutes {
+                    let seconds = sample.routeUptime - previous.uptime
+                    current.internet = NetworkRate.between(previous.traffic.internet, routes.internet, seconds: seconds)
+                    current.lan = NetworkRate.between(previous.traffic.lan, routes.lan, seconds: seconds)
+                }
+                previousRoutes = (sample.routeUptime, routes)
+            } else {
+                previousRoutes = nil
+            }
+        }
         readings = current
         var polled = current
         polled.cpuPercent = polledCPUPercent
+        polled.corePercents = polledCorePercents
         history.append(polled, at: sample.date)
 
         _ = peggedCPU.update(cpuPercent: polledCPUPercent, interval: elapsed)
