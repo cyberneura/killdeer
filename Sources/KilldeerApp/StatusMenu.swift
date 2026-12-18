@@ -6,8 +6,8 @@ enum StatusMenu {
     static func make(
         monitor: ProcessMonitor,
         settings: MeterSettings,
-        agentSettings: AgentSettings,
-        loginItem: LoginItemController
+        loginItem: LoginItemController,
+        openDashboardWindow: @escaping () -> Void
     ) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -37,10 +37,9 @@ enum StatusMenu {
             }
             if let error = loginItem.lastError { menu.addText("Start at Login failed: \(error)") }
         }
+        menu.addAction("Open Dashboard Window", perform: openDashboardWindow)
         menu.addAction("Activity Monitor", perform: monitor.openActivityMonitor)
-        menu.addAction("Settings") {
-            SettingsWindow.show(settings: settings, monitor: monitor, agentSettings: agentSettings)
-        }
+        menu.addAction("Settings", perform: SettingsWindow.show)
         menu.addAction("About Killdeer", perform: AboutWindow.show)
         menu.addAction("Third-Party Licenses", perform: LicenseWindow.show)
         menu.addItem(.separator())

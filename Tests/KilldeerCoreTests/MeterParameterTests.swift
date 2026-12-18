@@ -3,13 +3,30 @@ import XCTest
 
 final class MeterParameterOrderTests: XCTestCase {
     func testNothingStoredGivesTheDefaultOrder() {
-        XCTAssertEqual(MeterParameterOrder.parse(nil), [.cpu, .temperature, .memory, .swap])
+        XCTAssertEqual(MeterParameterOrder.parse(nil), [
+            .cpu, .temperature, .memory, .swap, .loadAverage, .busiestCore,
+            .networkIn, .networkOut, .internetIn, .internetOut, .lanIn, .lanOut,
+        ])
         XCTAssertEqual(MeterParameterOrder.parse([]), MeterParameterOrder.default)
     }
 
     func testAStoredOrderIsKept() {
-        XCTAssertEqual(MeterParameterOrder.parse(["swap", "memory", "cpu", "temperature"]),
+        XCTAssertEqual(MeterParameterOrder.parse(["swap", "memory", "cpu", "temperature"]).prefix(4),
                        [.swap, .memory, .cpu, .temperature])
+    }
+
+    func testAnOrderStoredBeforeTheNetworkFiguresKeepsItsLeadAndGetsThemAfter() {
+        // Arrange: what an older build wrote, with the four figures it knew.
+        let stored = ["memory", "cpu", "swap", "temperature"]
+
+        // Act
+        let order = MeterParameterOrder.parse(stored)
+
+        // Assert
+        XCTAssertEqual(order, [
+            .memory, .cpu, .swap, .temperature, .loadAverage, .busiestCore,
+            .networkIn, .networkOut, .internetIn, .internetOut, .lanIn, .lanOut,
+        ])
     }
 
     func testUnknownNamesAndRepeatsAreDroppedAndTheMissingFollow() {
@@ -20,7 +37,8 @@ final class MeterParameterOrderTests: XCTestCase {
         let order = MeterParameterOrder.parse(stored)
 
         // Assert: what was stored leads, the rest follow in the default order.
-        XCTAssertEqual(order, [.memory, .cpu, .temperature, .swap])
+        XCTAssertEqual(Array(order.prefix(4)), [.memory, .cpu, .temperature, .swap])
+        XCTAssertEqual(Array(order.dropFirst(4)), Array(MeterParameterOrder.default.dropFirst(4)))
     }
 
     func testEveryParsedOrderHoldsEachParameterOnce() {
@@ -32,16 +50,47 @@ final class MeterParameterOrderTests: XCTestCase {
     }
 
     func testMovingShiftsOnePlace() {
-        let order = MeterParameterOrder.default
+        let order: [MeterParameter] = [.cpu, .temperature, .memory, .swap]
         XCTAssertEqual(MeterParameterOrder.moving(.memory, by: -1, in: order), [.cpu, .memory, .temperature, .swap])
         XCTAssertEqual(MeterParameterOrder.moving(.cpu, by: 1, in: order), [.temperature, .cpu, .memory, .swap])
     }
 
     func testMovingStopsAtTheEnds() {
-        let order = MeterParameterOrder.default
+        let order: [MeterParameter] = [.cpu, .temperature, .memory, .swap]
         XCTAssertEqual(MeterParameterOrder.moving(.cpu, by: -1, in: order), order)
         XCTAssertEqual(MeterParameterOrder.moving(.swap, by: 1, in: order), order)
         XCTAssertEqual(MeterParameterOrder.moving(.cpu, by: 99, in: order), [.temperature, .memory, .swap, .cpu])
+    }
+
+    func testAssigningSwapsTheChosenFigureWithTheOneInItsPlace() {
+        // Arrange
+        let order: [MeterParameter] = [.cpu, .temperature, .memory, .lanIn]
+
+        // Act
+        let assigned = MeterParameterOrder.assigning(.lanIn, replacing: .temperature, in: order)
+
+        // Assert: the other places keep their figures.
+        XCTAssertEqual(assigned, [.cpu, .lanIn, .memory, .temperature])
+    }
+
+    func testAssigningTheFigureAlreadyThereChangesNothing() {
+        let order: [MeterParameter] = [.cpu, .temperature]
+        XCTAssertEqual(MeterParameterOrder.assigning(.cpu, replacing: .cpu, in: order), order)
+        XCTAssertEqual(MeterParameterOrder.assigning(.swap, replacing: .cpu, in: order), order)
+    }
+
+    func testAssigningPastAHiddenTemperatureLandsInTheDrawnPlace() {
+        // Arrange: no sensor, so the drawn order skips the temperature.
+        let order: [MeterParameter] = [.temperature, .cpu, .memory, .networkIn]
+        let drawn = MeterParameterOrder.drawable(order, temperatureAvailable: false)
+        let firstSlot = MeterStyle.ringGauge.slots(order: drawn)[0]
+
+        // Act
+        let assigned = MeterParameterOrder.assigning(.networkIn, replacing: firstSlot.parameter, in: order)
+
+        // Assert
+        let redrawn = MeterParameterOrder.drawable(assigned, temperatureAvailable: false)
+        XCTAssertEqual(MeterStyle.ringGauge.slots(order: redrawn).map(\.parameter), [.networkIn, .memory])
     }
 
     func testAMacWithNoSensorPassesOverTheTemperature() {
@@ -68,7 +117,21 @@ final class MeterSlotTests: XCTestCase {
     }
 
     func testCoreBarsAreTheCPUWhateverTheOrder() {
-        XCTAssertEqual(MeterStyle.coreBars.slots(order: order).map(\.parameter), [.cpu])
+        XCTAssertEqual(MeterStyle.coreBars.slots(order: order), [MeterSlot(.cpu, part: "bars", isFixed: true)])
+    }
+
+    func testTheHeatmapsSideMeterSkipsTheBusiestCoreAndOffersNoCPUFigure() {
+        // Arrange
+        let order: [MeterParameter] = [.busiestCore, .cpu, .lanOut, .memory]
+
+        // Act
+        let slots = MeterStyle.coreHeatmap.slots(order: order)
+
+        // Assert
+        XCTAssertEqual(slots, [MeterSlot(.cpu, part: "tiles", isFixed: true), MeterSlot(.lanOut, part: "side meter")])
+        XCTAssertEqual(MeterStyle.coreHeatmap.choices(for: slots[0], order: order), [.cpu])
+        XCTAssertEqual(MeterStyle.coreHeatmap.choices(for: slots[1], order: order), [.lanOut, .memory])
+        XCTAssertEqual(MeterStyle.ringGauge.choices(for: MeterSlot(.cpu, part: "outer ring"), order: order), order)
     }
 
     func testTheHeatmapsSideMeterIsTheFirstParameterThatIsNotTheCPU() {
@@ -99,6 +162,20 @@ final class MeterSlotTests: XCTestCase {
         ])
     }
 
+    func testWithNoSensorAnOldFourRowGraphNowFillsItsFourthRow() {
+        // Arrange: an order stored before the new figures, on a Mac with no
+        // sensor, which used to leave a four-row graph with three rows.
+        let order = MeterParameterOrder.parse(["cpu", "temperature", "memory", "swap"])
+        let drawable = MeterParameterOrder.drawable(order, temperatureAvailable: false)
+
+        // Act
+        let slots = MeterStyle.historyGraph.slots(order: drawable, historyRows: 4)
+
+        // Assert: the next figure in the order takes the place, as the
+        // temperature's place is taken in every other style.
+        XCTAssertEqual(slots.map(\.parameter), [.cpu, .memory, .swap, .loadAverage])
+    }
+
     func testNoStyleShowsAParameterTwice() {
         for style in MeterStyle.allCases {
             for rows in HistoryGraph.rowChoices {
@@ -124,6 +201,33 @@ final class SystemReadingsTests: XCTestCase {
         XCTAssertEqual(readings.level(of: .memory), 8)
         // Against the RAM, not against what is allocated: 30 of 40 would be 8.
         XCTAssertEqual(readings.level(of: .swap), 3)
+    }
+
+    func testTheNewFiguresAreReadOnTheirScales() {
+        // Arrange
+        let readings = SystemReadings(
+            loadAverage: LoadAverage(one: 4, five: 2, fifteen: 1, cores: 8),
+            corePercents: [10, 72, 30],
+            network: NetworkRate(receivedPerSecond: 1_000_000, sentPerSecond: 500),
+            internet: NetworkRate(receivedPerSecond: 1_000_000_000, sentPerSecond: 0),
+            lan: NetworkRate(receivedPerSecond: 31_623, sentPerSecond: 2_000_000_000)
+        )
+
+        // Act / Assert: a load of 4 on 8 cores is half full.
+        XCTAssertEqual(readings.level(of: .loadAverage), 5)
+        XCTAssertEqual(readings.level(of: .busiestCore), 7)
+        // 1 MB/s is halfway up the logarithm from 1 KB/s to 1 GB/s.
+        XCTAssertEqual(readings.level(of: .networkIn), 5)
+        XCTAssertEqual(readings.level(of: .networkOut), 0)
+        XCTAssertEqual(readings.level(of: .internetIn), 10)
+        XCTAssertEqual(readings.level(of: .internetOut), 0)
+        XCTAssertEqual(readings.level(of: .lanIn), 3)
+        XCTAssertEqual(readings.level(of: .lanOut), 10)
+    }
+
+    func testTheBusiestCoreIsCountedFromOne() {
+        XCTAssertEqual(SystemReadings(corePercents: [10, 72, 30]).busiestCore?.core, 2)
+        XCTAssertNil(SystemReadings(corePercents: []).busiestCore)
     }
 
     func testNoReadingIsNilRatherThanZero() {
@@ -250,7 +354,24 @@ final class ParameterLineTests: XCTestCase {
 
     func testAMissingReadingKeepsItsLine() {
         let lines = ParameterLine.lines(order: MeterParameterOrder.default, slots: [], readings: SystemReadings())
-        XCTAssertEqual(lines, ["CPU —", "Temperature —", "Memory —", "Swap —"])
+        XCTAssertEqual(lines, MeterParameterOrder.default.map { "\($0.displayName) —" })
+    }
+
+    func testTheNewFiguresHaveTheirOwnLines() {
+        // Arrange
+        let readings = SystemReadings(
+            loadAverage: LoadAverage(one: 1.5, five: 1.25, fifteen: 1, cores: 8),
+            corePercents: [10, 72.04, 30],
+            internet: NetworkRate(receivedPerSecond: 2_500_000, sentPerSecond: 800)
+        )
+
+        // Act / Assert
+        XCTAssertEqual(ParameterLine.text(.loadAverage, readings: readings), "Load Average 1.50, 1.25, 1.00")
+        XCTAssertEqual(ParameterLine.text(.busiestCore, readings: readings), "Busiest Core 72.0% (core 2)")
+        XCTAssertEqual(ParameterLine.text(.internetIn, readings: readings, part: "gauge"),
+                       "Internet In 2.5 MB/s — gauge")
+        XCTAssertEqual(ParameterLine.text(.internetOut, readings: readings), "Internet Out 800 B/s")
+        XCTAssertEqual(ParameterLine.text(.lanIn, readings: readings), "LAN In —")
     }
 
     func testSwapUnderAGigabyteIsInMegabytes() {

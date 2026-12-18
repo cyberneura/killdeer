@@ -8,10 +8,21 @@ import SwiftUI
 /// for the controls.
 @MainActor
 enum SettingsWindow {
+    struct Environment {
+        let settings: MeterSettings
+        let monitor: ProcessMonitor
+        let agentSettings: AgentSettings
+        let dashboardSettings: DashboardSettings
+        let hotKey: DashboardHotKey
+    }
+
+    /// Set once at launch, before anything can open the window.
+    static var environment: Environment?
     private static var window: NSWindow?
 
-    static func show(settings: MeterSettings, monitor: ProcessMonitor, agentSettings: AgentSettings) {
-        let window = self.window ?? makeWindow(settings: settings, monitor: monitor, agentSettings: agentSettings)
+    static func show() {
+        guard let environment else { return }
+        let window = self.window ?? makeWindow(environment)
         self.window = window
         // Killdeer is an LSUIElement app with no Dock icon; without activating
         // it the window opens behind whatever the user was working in.
@@ -19,11 +30,14 @@ enum SettingsWindow {
         window.makeKeyAndOrderFront(nil)
     }
 
-    private static func makeWindow(settings: MeterSettings, monitor: ProcessMonitor, agentSettings: AgentSettings) -> NSWindow {
-        let content = NSHostingView(rootView: SettingsView(settings: settings, monitor: monitor, agentSettings: agentSettings))
+    private static func makeWindow(_ environment: Environment) -> NSWindow {
+        let content = NSHostingView(rootView: SettingsView(
+            settings: environment.settings, monitor: environment.monitor, agentSettings: environment.agentSettings,
+            dashboardSettings: environment.dashboardSettings, hotKey: environment.hotKey
+        ))
         let available = (NSScreen.main?.visibleFrame.height ?? 800) - 60
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 480, height: min(760, available)),
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: min(860, available)),
             styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
             defer: false
@@ -41,6 +55,8 @@ struct SettingsView: View {
     @ObservedObject var settings: MeterSettings
     @ObservedObject var monitor: ProcessMonitor
     @ObservedObject var agentSettings: AgentSettings
+    @ObservedObject var dashboardSettings: DashboardSettings
+    @ObservedObject var hotKey: DashboardHotKey
 
     var body: some View {
         Form {
@@ -68,6 +84,32 @@ struct SettingsView: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
+            Section("Keyboard Shortcut") {
+                Toggle("Open the dashboard with a shortcut", isOn: $hotKey.isEnabled)
+                LabeledContent("Shortcut") {
+                    HotKeyEditor(hotKey: hotKey)
+                }
+                .disabled(!hotKey.isEnabled)
+                if let problem = hotKey.problem {
+                    Text(problem)
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                }
+                Text("Turn modifiers on and off with their buttons, then click the key field and press the key.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            Section("Dashboard Graphs") {
+                ForEach(DashboardGraph.allCases, id: \.self) { graph in
+                    Toggle(graph.displayName, isOn: Binding(
+                        get: { dashboardSettings.isShown(graph) },
+                        set: { dashboardSettings.setShown(graph, $0) }
+                    ))
+                }
+                Text("Internet and LAN figures are read with nettop at most every 5 seconds, and only while one of their graphs is on screen or the menu bar shows one of them.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
             Section("Menu Bar") {
                 // A list of rows rather than a Picker: each row carries the
                 // style's own picture at the current reading, which a radio
@@ -91,9 +133,9 @@ struct SettingsView: View {
                 Text(settings.style.summary)
                     .font(.callout)
                     .foregroundStyle(.secondary)
-                Text("Showing: \(shownParameters)")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                ForEach(Array(currentSlots.enumerated()), id: \.offset) { _, slot in
+                    slotRow(slot)
+                }
             }
             Section("Parameters") {
                 // Buttons rather than drag and drop: four rows in a grouped
@@ -130,7 +172,7 @@ struct SettingsView: View {
                     // the row's first button.
                     .buttonStyle(.borderless)
                 }
-                Text("A style shows as many of these as it has room for, starting from the top.")
+                Text("A style shows as many of these as it has room for, starting from the top. Choosing a figure for a part of the picture above swaps it with the figure that was there.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 Picker("History graph rows", selection: $settings.historyRows) {
@@ -153,11 +195,31 @@ struct SettingsView: View {
         MeterArt.image(for: MeterFrame(style: style, monitor: monitor, settings: settings, flapFrame: 0, warning: false))
     }
 
-    /// Which parameter is in which part of the chosen style's picture.
-    private var shownParameters: String {
+    private var currentSlots: [MeterSlot] {
         settings.slots(for: settings.style, temperatureAvailable: monitor.temperatureAvailable)
-            .map { "\($0.parameter.displayName) (\($0.part))" }
-            .joined(separator: ", ")
+    }
+
+    /// One part of the chosen style's picture, with the figure it shows.
+    @ViewBuilder
+    private func slotRow(_ slot: MeterSlot) -> some View {
+        let title = slot.part.prefix(1).uppercased() + slot.part.dropFirst()
+        if slot.isFixed {
+            LabeledContent(title) { Text("CPU, one per core") }
+        } else {
+            let drawable = settings.drawableOrder(temperatureAvailable: monitor.temperatureAvailable)
+            Picker(title, selection: Binding(
+                get: { slot.parameter },
+                set: { chosen in
+                    settings.parameterOrder = MeterParameterOrder.assigning(
+                        chosen, replacing: slot.parameter, in: settings.parameterOrder
+                    )
+                }
+            )) {
+                ForEach(settings.style.choices(for: slot, order: drawable), id: \.self) { parameter in
+                    Text(parameter.displayName).tag(parameter)
+                }
+            }
+        }
     }
 
     private func caption(for parameter: MeterParameter) -> String {
@@ -169,5 +231,47 @@ struct SettingsView: View {
 
     private func move(_ parameter: MeterParameter, by offset: Int) {
         settings.parameterOrder = MeterParameterOrder.moving(parameter, by: offset, in: settings.parameterOrder)
+    }
+}
+
+/// Modifier buttons and a key field. Recording a whole combination as it is
+/// pressed fails for one that another app has registered, since that app gets
+/// the keys first, so the modifiers are toggled by hand and only the last key
+/// is pressed.
+private struct HotKeyEditor: View {
+    @ObservedObject var hotKey: DashboardHotKey
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(HotKey.Modifiers.ordered, id: \.symbol) { entry in
+                let isOn = hotKey.draft.modifiers.contains(entry.modifier)
+                Button {
+                    var key = hotKey.draft
+                    if isOn {
+                        key.modifiers.remove(entry.modifier)
+                    } else {
+                        key.modifiers.insert(entry.modifier)
+                    }
+                    hotKey.propose(key)
+                } label: {
+                    Text(entry.symbol)
+                        .frame(minWidth: 18)
+                }
+                .buttonStyle(.bordered)
+                .tint(isOn ? .accentColor : nil)
+                .background(isOn ? Color.accentColor.opacity(0.35) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                .accessibilityLabel(entry.name)
+                .accessibilityValue(isOn ? "On" : "Off")
+            }
+            Button {
+                hotKey.isCapturing ? hotKey.endCapture() : hotKey.beginCapture()
+            } label: {
+                Text(hotKey.isCapturing ? "Press a key…" : DashboardHotKey.keyName(hotKey.draft.keyCode))
+                    .frame(minWidth: 90)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityLabel("Key")
+            .accessibilityHint("Click, then press the key the shortcut ends in. Escape cancels.")
+        }
     }
 }

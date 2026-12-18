@@ -6,6 +6,14 @@ public enum MeterParameter: String, CaseIterable, Sendable {
     case temperature
     case memory
     case swap
+    case loadAverage = "load-average"
+    case busiestCore = "busiest-core"
+    case networkIn = "network-in"
+    case networkOut = "network-out"
+    case internetIn = "internet-in"
+    case internetOut = "internet-out"
+    case lanIn = "lan-in"
+    case lanOut = "lan-out"
 
     public var displayName: String {
         switch self {
@@ -13,17 +21,46 @@ public enum MeterParameter: String, CaseIterable, Sendable {
         case .temperature: return "Temperature"
         case .memory: return "Memory"
         case .swap: return "Swap"
+        case .loadAverage: return "Load Average"
+        case .busiestCore: return "Busiest Core"
+        case .networkIn: return "Network In"
+        case .networkOut: return "Network Out"
+        case .internetIn: return "Internet In"
+        case .internetOut: return "Internet Out"
+        case .lanIn: return "LAN In"
+        case .lanOut: return "LAN Out"
         }
     }
 
     /// One line on what the figure is, for the settings window.
     public var summary: String {
+        let scale = "on a log scale from 1 KB/s to 1 GB/s"
         switch self {
         case .cpu: return "Use of all cores together"
         case .temperature:
             return "Hottest chip sensor, \(Int(TemperatureMeter.range.lowerBound)) to \(Int(TemperatureMeter.range.upperBound)) °C"
         case .memory: return "Memory used, of the installed RAM"
         case .swap: return "Swap used, against the size of the RAM"
+        case .loadAverage: return "One-minute load average, against the number of cores"
+        case .busiestCore: return "Use of the single busiest core"
+        case .networkIn: return "Received on every interface, \(scale)"
+        case .networkOut: return "Sent on every interface, \(scale)"
+        case .internetIn: return "Received through the default route, \(scale)"
+        case .internetOut: return "Sent through the default route, \(scale)"
+        case .lanIn: return "Received from the local network, \(scale)"
+        case .lanOut: return "Sent to the local network, \(scale)"
+        }
+    }
+
+    /// Whether the figure is the CPU's, which the per-core styles draw already.
+    public var isCPU: Bool { self == .cpu || self == .busiestCore }
+
+    /// Whether the figure needs the per-route counters, which cost a `nettop`
+    /// run to read.
+    public var needsRouteTraffic: Bool {
+        switch self {
+        case .internetIn, .internetOut, .lanIn, .lanOut: return true
+        default: return false
         }
     }
 }
@@ -34,7 +71,12 @@ public enum MeterParameterOrder {
     /// The CPU and the temperature lead because they are what moves when a
     /// process runs away. Memory and swap climb slowly and sit high on a
     /// healthy Mac, so a one-figure picture drawn from them hardly changes.
-    public static let `default`: [MeterParameter] = [.cpu, .temperature, .memory, .swap]
+    /// The figures added later follow, so that an order stored before they
+    /// existed keeps its pictures.
+    public static let `default`: [MeterParameter] = [
+        .cpu, .temperature, .memory, .swap, .loadAverage, .busiestCore,
+        .networkIn, .networkOut, .internetIn, .internetOut, .lanIn, .lanOut,
+    ]
 
     /// The key the order is stored under in the user defaults, as raw values.
     public static let defaultsKey = "meterParameterOrder"
@@ -64,6 +106,22 @@ public enum MeterParameterOrder {
         return moved
     }
 
+    /// `order` with `chosen` put in the place `current` has, and `current` in
+    /// the place `chosen` had: picking a figure for one part of a picture
+    /// moves the figure that was there to wherever the chosen one came from,
+    /// so that no other part changes.
+    public static func assigning(
+        _ chosen: MeterParameter, replacing current: MeterParameter, in order: [MeterParameter]
+    ) -> [MeterParameter] {
+        guard chosen != current,
+              let chosenIndex = order.firstIndex(of: chosen),
+              let currentIndex = order.firstIndex(of: current)
+        else { return order }
+        var assigned = order
+        assigned.swapAt(chosenIndex, currentIndex)
+        return assigned
+    }
+
     /// The order the styles draw from. A Mac with no readable sensor never
     /// has a temperature, so the styles pass over it rather than spend their
     /// one place on a gauge that stays empty.
@@ -78,10 +136,14 @@ public struct MeterSlot: Equatable, Sendable {
     /// The part of the picture, as the menu names it beside the figure: there
     /// is no room in 18pt to label the picture itself.
     public let part: String
+    /// The per-core styles draw the cores whatever the order says, so their
+    /// tiles and bars cannot be given another figure.
+    public let isFixed: Bool
 
-    public init(_ parameter: MeterParameter, part: String) {
+    public init(_ parameter: MeterParameter, part: String, isFixed: Bool = false) {
         self.parameter = parameter
         self.part = part
+        self.isFixed = isFixed
     }
 }
 
@@ -91,8 +153,8 @@ extension MeterStyle {
     ///
     /// The two per-core styles are pictures of the cores, which only the CPU
     /// has, so the order does not move them; the heatmap's side meter takes
-    /// the first parameter that is not the CPU, the tiles being the CPU
-    /// already.
+    /// the first parameter that is not the CPU or one of its cores, the tiles
+    /// being those already.
     public func slots(order: [MeterParameter], historyRows: Int = HistoryGraph.defaultRows) -> [MeterSlot] {
         let parts: [String]
         switch self {
@@ -103,14 +165,20 @@ extension MeterStyle {
         case .ringGauge: parts = ["outer ring", "inner ring"]
         case .coffeeCup: parts = ["coffee", "steam"]
         case .coreBars:
-            return [MeterSlot(.cpu, part: "bars")]
+            return [MeterSlot(.cpu, part: "bars", isFixed: true)]
         case .coreHeatmap:
-            let side = order.first { $0 != .cpu }.map { MeterSlot($0, part: "side meter") }
-            return [MeterSlot(.cpu, part: "tiles")] + (side.map { [$0] } ?? [])
+            let side = order.first { !$0.isCPU }.map { MeterSlot($0, part: "side meter") }
+            return [MeterSlot(.cpu, part: "tiles", isFixed: true)] + (side.map { [$0] } ?? [])
         case .historyGraph:
             parts = HistoryGraph.rowNames(count: min(HistoryGraph.clampedRows(historyRows), order.count))
         }
         return zip(order, parts).map { MeterSlot($0, part: $1) }
+    }
+
+    /// The figures the settings window offers for `slot`, out of `order`.
+    public func choices(for slot: MeterSlot, order: [MeterParameter]) -> [MeterParameter] {
+        if slot.isFixed { return [slot.parameter] }
+        return usesCores ? order.filter { !$0.isCPU } : order
     }
 }
 
@@ -120,15 +188,52 @@ public struct SystemReadings: Equatable, Sendable {
     public var temperatureCelsius: Double?
     public var memory: MemoryUsage?
     public var swap: SwapUsage?
+    public var loadAverage: LoadAverage?
+    /// The use of each core, in core order.
+    public var corePercents: [Double]?
+    /// Every interface that `NetworkInterfaces` counts.
+    public var network: NetworkRate?
+    /// Through the default routes.
+    public var internet: NetworkRate?
+    /// Through the local network's routes.
+    public var lan: NetworkRate?
 
     public init(
         cpuPercent: Double? = nil, temperatureCelsius: Double? = nil,
-        memory: MemoryUsage? = nil, swap: SwapUsage? = nil
+        memory: MemoryUsage? = nil, swap: SwapUsage? = nil,
+        loadAverage: LoadAverage? = nil, corePercents: [Double]? = nil,
+        network: NetworkRate? = nil, internet: NetworkRate? = nil, lan: NetworkRate? = nil
     ) {
         self.cpuPercent = cpuPercent
         self.temperatureCelsius = temperatureCelsius
         self.memory = memory
         self.swap = swap
+        self.loadAverage = loadAverage
+        self.corePercents = corePercents
+        self.network = network
+        self.internet = internet
+        self.lan = lan
+    }
+
+    /// The busiest core and its use, the core counted from 1 as Activity
+    /// Monitor does.
+    public var busiestCore: (core: Int, percent: Double)? {
+        guard let corePercents, let index = corePercents.indices.max(by: { corePercents[$0] < corePercents[$1] })
+        else { return nil }
+        return (index + 1, corePercents[index])
+    }
+
+    /// The rate of a network parameter; nil for the others.
+    public func rate(of parameter: MeterParameter) -> Double? {
+        switch parameter {
+        case .networkIn: return network?.receivedPerSecond
+        case .networkOut: return network?.sentPerSecond
+        case .internetIn: return internet?.receivedPerSecond
+        case .internetOut: return internet?.sentPerSecond
+        case .lanIn: return lan?.receivedPerSecond
+        case .lanOut: return lan?.sentPerSecond
+        default: return nil
+        }
     }
 
     /// 0 through `steps`, or nil without a reading, so that a picture can
@@ -139,6 +244,12 @@ public struct SystemReadings: Equatable, Sendable {
         case .temperature: return TemperatureMeter.level(forCelsius: temperatureCelsius, steps: steps)
         case .memory: return memory.map { CPUMeter.level(forPercent: $0.percent, steps: steps) }
         case .swap: return swap.map { CPUMeter.level(forPercent: $0.percentOfMemory, steps: steps) }
+        case .loadAverage: return loadAverage.map { CPUMeter.level(forPercent: $0.percentOfCores, steps: steps) }
+        case .busiestCore: return busiestCore.map { CPUMeter.level(forPercent: $0.percent, steps: steps) }
+        case .networkIn, .networkOut, .internetIn, .internetOut, .lanIn, .lanOut:
+            return rate(of: parameter).map {
+                CPUMeter.level(forPercent: NetworkMeter.percent(forBytesPerSecond: $0), steps: steps)
+            }
         }
     }
 }
@@ -212,6 +323,12 @@ public enum ParameterLine {
             return readings.swap.map {
                 String(format: "%@ (%.0f%% of RAM)", ChromeFormatting.memory($0.usedBytes), $0.percentOfMemory)
             }
+        case .loadAverage:
+            return readings.loadAverage.map { String(format: "%.2f, %.2f, %.2f", $0.one, $0.five, $0.fifteen) }
+        case .busiestCore:
+            return readings.busiestCore.map { String(format: "%.1f%% (core %d)", $0.percent, $0.core) }
+        case .networkIn, .networkOut, .internetIn, .internetOut, .lanIn, .lanOut:
+            return readings.rate(of: parameter).map(NetworkMeter.format)
         }
     }
 
@@ -231,6 +348,10 @@ public enum ParameterLine {
             case .temperature: return readings.temperatureCelsius.map { String(format: "%.0f degrees Celsius", $0) }
             case .memory: return readings.memory.map { String(format: "memory %.0f%%", $0.percent) }
             case .swap: return readings.swap.map { String(format: "swap %.0f%% of memory", $0.percentOfMemory) }
+            case .loadAverage: return readings.loadAverage.map { String(format: "load average %.1f", $0.one) }
+            case .busiestCore: return readings.busiestCore.map { String(format: "busiest core %.0f%%", $0.percent) }
+            case .networkIn, .networkOut, .internetIn, .internetOut, .lanIn, .lanOut:
+                return readings.rate(of: parameter).map { "\(parameter.displayName) \(NetworkMeter.format($0))" }
             }
         }
     }

@@ -20,6 +20,7 @@ struct KilldeerApp {
         let mainMenu = NSMenu()
         let application = mainMenu.addItem(withTitle: "Killdeer", action: nil, keyEquivalent: "")
         let appMenu = NSMenu(title: "Killdeer")
+        appMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         appMenu.addItem(withTitle: "Quit Killdeer", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         application.submenu = appMenu
 
@@ -45,6 +46,12 @@ private final class KilldeerDelegate: NSObject, NSApplicationDelegate, NSPopover
     private let monitor = ProcessMonitor()
     private let settings = MeterSettings()
     private let agentSettings = AgentSettings()
+    private let dashboardSettings = DashboardSettings()
+    private lazy var dashboardWindow = DashboardWindow(
+        makeContent: { [unowned self] in AnyView(self.makeDashboard()) },
+        visibilityChanged: { [unowned self] visible in self.monitor.setDashboardVisible(visible, for: .window) }
+    )
+    private lazy var hotKey = DashboardHotKey { [unowned self] in self.dashboardWindow.toggle() }
     private lazy var chat = AgentChat(monitor: monitor, settings: agentSettings)
     private let loginItem = LoginItemController()
     private lazy var item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -56,14 +63,22 @@ private final class KilldeerDelegate: NSObject, NSApplicationDelegate, NSPopover
         popover.behavior = .transient
         popover.appearance = NSAppearance(named: .darkAqua)
         popover.delegate = self
-        popover.contentViewController = NSHostingController(rootView: DashboardView(
-            monitor: monitor, settings: settings,
-            chat: chat, agentSettings: agentSettings
-        ))
+        popover.contentViewController = NSHostingController(rootView: makeDashboard())
         return popover
     }()
 
+    private func makeDashboard() -> DashboardView {
+        DashboardView(monitor: monitor, dashboardSettings: dashboardSettings, chat: chat, agentSettings: agentSettings)
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        SettingsWindow.environment = SettingsWindow.Environment(
+            settings: settings, monitor: monitor, agentSettings: agentSettings,
+            dashboardSettings: dashboardSettings, hotKey: hotKey
+        )
+        monitor.wantsRouteTraffic = { [weak self] dashboardVisible in
+            self?.wantsRouteTraffic(dashboardVisible: dashboardVisible) ?? false
+        }
         item.button?.target = self
         item.button?.action = #selector(statusItemClicked)
         item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -73,6 +88,15 @@ private final class KilldeerDelegate: NSObject, NSApplicationDelegate, NSPopover
                 .store(in: &subscriptions)
         }
         updateMeter()
+    }
+
+    /// The internet and LAN figures cost a `nettop` run, so they are read
+    /// only while a chart of them is on screen or the menu bar picture shows
+    /// one of them.
+    private func wantsRouteTraffic(dashboardVisible: Bool) -> Bool {
+        if dashboardVisible, dashboardSettings.visibleGraphs.contains(where: \.needsRouteTraffic) { return true }
+        return settings.slots(for: settings.style, temperatureAvailable: monitor.temperatureAvailable)
+            .contains { $0.parameter.needsRouteTraffic }
     }
 
     private func updateMeter() {
@@ -94,8 +118,8 @@ private final class KilldeerDelegate: NSObject, NSApplicationDelegate, NSPopover
         if let event = NSApp.currentEvent,
            event.type == .rightMouseUp || (event.type == .leftMouseUp && event.modifierFlags.contains(.control)) {
             popover.performClose(nil)
-            item.menu = StatusMenu.make(monitor: monitor, settings: settings, agentSettings: agentSettings,
-                                        loginItem: loginItem)
+            item.menu = StatusMenu.make(monitor: monitor, settings: settings, loginItem: loginItem,
+                                        openDashboardWindow: { [unowned self] in self.dashboardWindow.show() })
             button.performClick(nil)
             item.menu = nil
         } else if popover.isShown {
@@ -120,10 +144,10 @@ private final class KilldeerDelegate: NSObject, NSApplicationDelegate, NSPopover
     }
 
     func popoverDidShow(_ notification: Notification) {
-        monitor.setDashboardVisible(true)
+        monitor.setDashboardVisible(true, for: .popover)
     }
 
     func popoverWillClose(_ notification: Notification) {
-        monitor.setDashboardVisible(false)
+        monitor.setDashboardVisible(false, for: .popover)
     }
 }

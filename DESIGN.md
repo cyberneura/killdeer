@@ -96,8 +96,25 @@ cyberneura
 - 温度取得: sudo も entitlement も不要。IOHIDEventSystemClient (private API) で
   AppleVendor usage page のセンサーを読む。public API ではないので機種差・将来互換性の
   リスクがある。取得できない場合はメニューから温度の表示だけが消え、CPU 使用率は残る
+- グローバルショートカット: Carbon の `RegisterEventHotKey` を使う。`NSEvent` のグローバル
+  モニタは Accessibility 権限が要り、しかも見るだけでキーを前面アプリにも渡してしまう
+- ネットワーク: インターフェイス合計は `NET_RT_IFLIST2` のカウンタ (sudo 不要)。フィールドは 64 bit だが、
+  OS 以外のアプリには KiB に丸めて 32 bit に切った値が来るので 4 GiB で一周する。1 回の一周は差分で戻す。
+  ただし増分が 2 GiB 未満の時だけ。同じ名前で作り直されたインターフェイス (USB アダプタの抜き差し) を
+  一周と取り違えて数 GB/s と出さないため
+  internet / LAN の内訳は `nettop -m route` の route 別カウンタ (sudo 不要、出力形式は非公開)
 
 ## 技術的注意点
+- **internet と LAN の分け方**: macOS は route ごとにバイト数を数え、宛先ごとに複製した host route の
+  通信を複製元の route にも足す。そのため default route とゲートウェイ経由のネットワーク route の合計が
+  internet、ゲートウェイの無い (リンク直結の) サブネット route の合計がローカルネットワーク (LAN) になる。宛先アドレスが
+  プライベートかどうかでは分けない。ゲートウェイの向こうのプライベートアドレスは LAN ではない。
+  トンネル (utun など) の default は数えない。VPN の中身と、物理インターフェイスを通る暗号化後の
+  通信を二重に数えるため。キーごとに差分を取り、逆行したキー (Wi-Fi 再接続で作り直された route)
+  だけを除く。合計どうしを引くと、リセットが他の route の通信を打ち消す
+- **nettop のコスト**: `nettop -m route` は 1 回で CPU 0.08〜0.4 秒 (route 数と負荷による) を使う。
+  CPU を見張るアプリが自分で CPU を使わないよう、5 秒以上の間隔で、internet / LAN を表示中の時だけ動かす。
+  表示を消して付け直しても、前回の実行から 5 秒は空ける
 - **ブラウザの同定**: プロセス名ではなく実行パス中の `.app` バンドル名で判定する。Electron アプリが
   同じ Chromium ヘルパーを抱えており、名前で判定するとエディタのヘルパーを Chrome に数えてしまう。
   実行パスは `argv[0]` ではなくカーネルが記録したものを `KERN_PROCARGS2` から読む

@@ -143,7 +143,7 @@ public struct LoadHistory: Equatable, Sendable {
 /// chart.
 public enum HistoryGraph {
     /// Rows the graph can be set to. Two is as few as makes it a comparison,
-    /// and four is every parameter there is.
+    /// and four is as many as 18pt can tell apart.
     public static let rowChoices: ClosedRange<Int> = 2...4
 
     public static let defaultRows = 4
