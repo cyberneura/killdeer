@@ -8,6 +8,7 @@ processes that keep using the CPU, and lets you stop them. This page shows what 
 - [See the load in the menu bar](#see-the-load-in-the-menu-bar)
 - [Know at once when something runs away](#know-at-once-when-something-runs-away)
 - [See the whole machine in one panel](#see-the-whole-machine-in-one-panel)
+- [Search every process, as a list or a tree](#search-every-process-as-a-list-or-a-tree)
 - [Stop a process without hitting the wrong one](#stop-a-process-without-hitting-the-wrong-one)
 - [Ask an AI agent why the Mac is busy](#ask-an-ai-agent-why-the-mac-is-busy)
 - [See what each AI agent session is running](#see-what-each-ai-agent-session-is-running)
@@ -45,10 +46,19 @@ processes of any kind. You can stop a process from this menu; it asks you to con
 
 Click the item to open the System Monitor panel. It has charts of the CPU, each core, the load average, temperature,
 memory, swap, and network traffic, and you can turn each chart on or off. Below them, **All Processes** lists the
-processes of every user. Sort it by CPU or memory, search by name, PID or path, or switch to **Tree** to see which
-process started which.
+processes of every user.
 
 Press ⌘⌥⇧K anywhere to open the same panel in its own window. This helps when a menu bar manager has hidden the item.
+
+## Search every process, as a list or a tree
+
+![Searching "Chrome" in Tree mode shows Google Chrome under launchd with its helper processes under it](images/process-tree.png)
+
+**All Processes** lists the processes of every user, except `kernel_task`. Click a column to sort by name, PID, CPU,
+memory or memory as a share of the RAM. Search by name, PID or the path of the program. **Tree** shows each process
+under the one that started it, and while you search it keeps the parents of the matches, so you can see where a
+process came from. Hover over a name for its path and user. The list stops moving while the pointer is over it, so
+the row you want does not jump away.
 
 ## Stop a process without hitting the wrong one
 
@@ -92,6 +102,8 @@ Sometimes a Chrome helper process keeps running after its browser has quit, and 
 clean-chrome` finds these helpers, shows them, and asks before stopping them (`--yes` skips the question).
 
 ## Do the same from the terminal
+
+![killdeer top lists the busiest processes, and killdeer agents lists Claude Code and Codex sessions with their folder, the app that started them and their CPU and memory](images/cli.png)
 
 The Homebrew cask installs the `killdeer` command together with the app.
 
