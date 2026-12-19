@@ -4,6 +4,24 @@ Killdeer finds CPU-heavy processes and disconnected Google Chrome helpers on mac
 
 Website: https://www.cyberneura.com/app/killdeer
 
+![A runaway process is found, selected in the dashboard and terminated, and the menu bar bird turns from red to white](docs/images/demo.gif)
+
+## What it can do
+
+**[See every feature with screenshots →](docs/features.md)**
+
+- **The load in the menu bar.** A bird with a meter by default, or one of nine pictures (ring gauge, core bars,
+  moon, weather, coffee cup, history graph...) showing CPU, temperature, memory, swap, load or network.
+- **Red when something runs away.** A process holding the CPU, the whole CPU stuck at full load, or thermal
+  throttling turns the item red and sends a notification.
+- **One panel for the whole machine.** Charts of every figure, and a list of all processes with sort, search and a
+  tree view. ⌘⌥⇧K opens it in its own window.
+- **Safe termination.** Quit first, force after three seconds, and never a PID that has been given to a new process.
+- **Ask an AI agent.** Load Advice asks Claude Code, Codex or OpenCode what is making the Mac busy.
+- **AI agent sessions and browsers.** See which Claude Code or Codex session started what, and which Chrome your
+  automation is driving (profile, debugging port, Claude in Chrome ID).
+- **Command line.** `killdeer top`, `scan`, `kill`, `chrome`, `agents` and `clean-chrome`.
+
 ## Installation
 
 ```sh
