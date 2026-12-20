@@ -460,6 +460,24 @@ final class KilldeerCoreTests: XCTestCase {
         XCTAssertEqual(parsed, accepted.map(\.2))
     }
 
+    func testOrphanScopeNamesTheApplicationFromTheResolvedPath() {
+        // Arrange
+        let image = "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper.app/Contents/MacOS/Code Helper"
+        let stray = snapshot(pid: 5, parent: 1, name: "Code Helper", cpu: 0, path: "/tmp/Google Chrome.app/Contents/MacOS/shortcut",
+                             image: image, args: ["shortcut", "--type=renderer"])
+        let findings = ProcessDetector().findings(previous: [stray], current: [stray], elapsed: 1)
+
+        // Act
+        let byCode = OrphanHelperScope.app("Visual Studio Code").select(findings).map(\.process.identity.pid)
+        let byLinkName = OrphanHelperScope.app("Google Chrome").select(findings).map(\.process.identity.pid)
+        let browsers = OrphanHelperScope.chromiumBrowsers.select(findings).map(\.process.identity.pid)
+
+        // Assert
+        XCTAssertEqual(byCode, [5])
+        XCTAssertEqual(byLinkName, [])
+        XCTAssertEqual(browsers, [])
+    }
+
     private static let chrome = "/Applications/Google Chrome.app"
 
     private func main(pid: pid_t, parent: pid_t, app: String) -> ProcessSnapshot {

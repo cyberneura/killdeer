@@ -79,7 +79,9 @@ public struct ProcessSnapshot: Sendable {
         return nil
     }
 
-    public var appBundlePath: String? { Self.outermostAppBundle(in: executablePath) }
+    /// From `imagePath`, as `isAppHelper` is, so that the application a
+    /// helper is cleaned under is the one it was judged a helper of.
+    public var appBundlePath: String? { Self.outermostAppBundle(in: imagePath) }
 
     public var appName: String? {
         appBundlePath.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent }
@@ -215,7 +217,7 @@ public enum OrphanHelperScope: Sendable, Equatable {
             switch self {
             case .all: return true
             case let .app(query): return finding.process.appName?.localizedCaseInsensitiveContains(query) == true
-            case .chromiumBrowsers: return ChromeBrowserKind.detect(executablePath: finding.process.executablePath) != nil
+            case .chromiumBrowsers: return ChromeBrowserKind.detect(executablePath: finding.process.imagePath) != nil
             }
         }
     }
