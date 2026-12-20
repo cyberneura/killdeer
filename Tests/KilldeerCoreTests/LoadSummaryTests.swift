@@ -95,7 +95,7 @@ final class TopProcessesTests: XCTestCase {
                 identity: ProcessIdentity(pid: pid, startTime: Date(timeIntervalSince1970: 100)),
                 parentPID: 1, name: "process \(pid)", arguments: [], totalCPUTimeNanoseconds: 0
             ),
-            cpuPercent: cpu, isOrphanChromeHelper: false, score: 0, reasons: []
+            cpuPercent: cpu, isOrphanHelper: false, score: 0, reasons: []
         )
     }
 }

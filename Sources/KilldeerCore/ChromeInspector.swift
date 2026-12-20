@@ -283,8 +283,8 @@ public struct ChromeInspector: Sendable {
             if owners.count > 1 { return .ambiguous }
             if let owner = owners.first { return .browser(owner) }
         }
-        guard let bundle = ChromeBrowserKind.appBundlePath(of: helper.commandLine.executablePath) else { return .none }
-        let fromSameBundle = browsers.filter { ChromeBrowserKind.appBundlePath(of: $0.commandLine.executablePath) == bundle }
+        guard let bundle = ProcessSnapshot.outermostAppBundle(in: helper.commandLine.executablePath) else { return .none }
+        let fromSameBundle = browsers.filter { ProcessSnapshot.outermostAppBundle(in: $0.commandLine.executablePath) == bundle }
         switch fromSameBundle.count {
         case 0: return .none
         case 1: return .browser(fromSameBundle[0].identity.pid)

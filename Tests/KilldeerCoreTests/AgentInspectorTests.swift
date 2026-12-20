@@ -91,7 +91,7 @@ final class AgentInspectorTests: XCTestCase {
                 arguments: args.isEmpty ? [name] : args,
                 totalCPUTimeNanoseconds: 0, residentMemoryBytes: memory
             ),
-            cpuPercent: cpu, isOrphanChromeHelper: false, score: 0, reasons: []
+            cpuPercent: cpu, isOrphanHelper: false, score: 0, reasons: []
         )
     }
 
@@ -123,7 +123,7 @@ final class AgentInspectorTests: XCTestCase {
                 parentPID: parent, name: name, executablePath: path, arguments: [],
                 totalCPUTimeNanoseconds: 0, userID: 0, canTerminate: false, isReadThroughPS: true
             ),
-            cpuPercent: 0, isOrphanChromeHelper: false, score: 0, reasons: []
+            cpuPercent: 0, isOrphanHelper: false, score: 0, reasons: []
         )
     }
 

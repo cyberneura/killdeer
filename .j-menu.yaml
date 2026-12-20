@@ -44,6 +44,8 @@ menu:
         shell: swift run killdeer chrome
       - title: agents
         shell: swift run killdeer agents
+      - title: clean-orphans
+        shell: swift run killdeer clean-orphans
       - title: clean-chrome
         shell: swift run killdeer clean-chrome
 

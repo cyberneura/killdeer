@@ -1,6 +1,6 @@
 # Killdeer
 
-Killdeer finds CPU-heavy processes and disconnected Google Chrome helpers on macOS 14+, and doubles as a general load monitor: the menu bar shows how busy the CPU is and which processes are keeping it busy. It ships as a menu bar app and a command-line tool over the same `KilldeerCore` Swift package library.
+Killdeer finds CPU-heavy processes and helper processes left behind by Chrome and Electron apps on macOS 14+, and doubles as a general load monitor: the menu bar shows how busy the CPU is and which processes are keeping it busy. It ships as a menu bar app and a command-line tool over the same `KilldeerCore` Swift package library.
 
 Website: https://www.cyberneura.com/app/killdeer
 
@@ -20,7 +20,7 @@ Website: https://www.cyberneura.com/app/killdeer
 - **Ask an AI agent.** Load Advice asks Claude Code, Codex or OpenCode what is making the Mac busy.
 - **AI agent sessions and browsers.** See which Claude Code or Codex session started what, and which Chrome your
   automation is driving (profile, debugging port, Claude in Chrome ID).
-- **Command line.** `killdeer top`, `scan`, `kill`, `chrome`, `agents` and `clean-chrome`.
+- **Command line.** `killdeer top`, `scan`, `kill`, `chrome`, `agents`, `clean-orphans` and `clean-chrome`.
 
 ## Installation
 
@@ -114,10 +114,13 @@ killdeer scan --cpu 50 --interval 2
 # Kill explicitly selected processes
 killdeer kill 1234 5678
 
-# Find orphan Chrome helpers, show them, and ask before cleaning
-killdeer clean-chrome
+# Find helpers cut off from their application, show them, and ask before cleaning
+killdeer clean-orphans
 
-# Non-interactive one-shot cleanup
+# Only one application's helpers (the name is matched in part, ignoring case)
+killdeer clean-orphans --app "visual studio code"
+
+# Only the browsers `killdeer chrome` lists, without asking
 killdeer clean-chrome --yes
 
 # List running Chromium-family browsers, one line per instance
@@ -226,11 +229,11 @@ Termination is deliberately two-stage: `SIGTERM`, a three-second grace period, t
 
 ## Detection model
 
-CPU usage is the CPU time a process used between two snapshots about a second apart, divided by the time between its two readings. `PROC_PIDTASKINFO` gives the CPU time of the user's own processes, in Mach ticks that Killdeer converts to nanoseconds. macOS refuses it for other users' processes, such as root daemons and `WindowServer`, so for those Killdeer reads `/bin/ps`, which is setuid root. `ps` reports CPU time in hundredths of a second and does not say when within its run it read each process, so their CPU figure moves in steps of about 1% and is approximate, more so on a heavily loaded machine where `ps` starts slowly. Each snapshot costs a run of `ps`, about a tenth of a second of CPU. Reaching the configured threshold contributes 50 points. A Chrome helper whose parent is missing or whose ancestry no longer reaches the main Google Chrome process contributes 40 points; active CPU use adds another 20. A score of 50 or greater is reported by `scan`.
+CPU usage is the CPU time a process used between two snapshots about a second apart, divided by the time between its two readings. `PROC_PIDTASKINFO` gives the CPU time of the user's own processes, in Mach ticks that Killdeer converts to nanoseconds. macOS refuses it for other users' processes, such as root daemons and `WindowServer`, so for those Killdeer reads `/bin/ps`, which is setuid root. `ps` reports CPU time in hundredths of a second and does not say when within its run it read each process, so their CPU figure moves in steps of about 1% and is approximate, more so on a heavily loaded machine where `ps` starts slowly. Each snapshot costs a run of `ps`, about a tenth of a second of CPU. Reaching the configured threshold contributes 50 points. An orphaned helper contributes 40 points; active CPU use adds another 20. A helper is the executable of a bundle nested inside an application's bundle that carries a `--type=` switch, as every Chromium and Electron helper does (`Foo.app/…/Foo Helper.app/Contents/MacOS/Foo Helper`). The path is read with symlinks resolved, and an application's own executable is never a helper, whatever its arguments. It is orphaned when nothing but helpers stands between it and launchd, or between it and a parent Killdeer cannot list, such as another user's process: macOS hands a process whose parent has died to launchd, so the helpers of a crashed app end up there even while another copy of that app runs. Any process that is not a helper keeps it connected. A walk up the parents that has to give up, on a loop or a chain over 32 deep, does not count as an orphan. Login items and crash handlers also live in nested bundles and run under launchd while their application is open, but they carry no `--type=`, so they are never called orphans. A score of 50 or greater is reported by `scan`.
 
 `top` and the menu's **Top Processes** list skip this scoring: they rank by CPU alone, so they show a busy machine's culprits before any of them counts as a runaway. Both include other users' processes, but runaway detection does not: Killdeer could not terminate them, and their CPU figure is approximate. The same goes for the user's own setuid tools, such as a running `sudo`, which Killdeer also reads through `ps`; those it can terminate. It offers to terminate only processes it is allowed to signal: those of the same user. macOS refuses a few of the user's own system agents as well; terminating one of those reports the failure. Chrome instances, orphaned helpers and AI agent sessions are found among the user's own processes only, because another user's come without their command line; a process of another user that a session started, such as a command run through `sudo`, still counts towards that session. `kernel_task` does not appear anywhere, because nothing reports its CPU time to an app without privileges; its load still shows in the overall CPU figure and the meter.
 
-Orphan status alone is intentionally below the runaway threshold to avoid false alarms, but `clean-chrome` lists and cleans all disconnected Chrome helpers because that command is an explicit user action.
+Orphan status alone is intentionally below the runaway threshold to avoid false alarms, but `clean-orphans` lists and cleans every orphaned helper because that command is an explicit user action.
 
 ## License
 

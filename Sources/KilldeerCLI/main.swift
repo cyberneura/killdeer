@@ -7,7 +7,8 @@ private func usage() {
       killdeer scan [--cpu PERCENT] [--interval SECONDS] [--all]
       killdeer top [--limit N] [--interval SECONDS]
       killdeer kill PID [PID ...]
-      killdeer clean-chrome [--yes] [--cpu PERCENT] [--interval SECONDS]
+      killdeer clean-orphans [--app NAME] [--yes] [--interval SECONDS]
+      killdeer clean-chrome [--yes] [--interval SECONDS]
       killdeer chrome [--all] [--json] [--probe] [--interval SECONDS]
       killdeer chrome kill PID [--yes]
       killdeer agents [--all] [--interval SECONDS]
@@ -17,7 +18,11 @@ private func usage() {
     top           Show the busiest processes of any kind, runaway or not
                   (5 by default, those under 1% CPU left out).
     kill          Terminate selected PIDs (SIGTERM, then SIGKILL after 3 seconds).
-    clean-chrome  Terminate every disconnected Chrome Helper; prompts unless --yes.
+    clean-orphans Terminate every helper cut off from its application, such
+                  as Chrome or Electron helpers left behind by a crash. --app
+                  limits it to applications whose name contains NAME.
+                  Prompts unless --yes.
+    clean-chrome  clean-orphans for the browsers `killdeer chrome` lists.
     chrome        List running Chromium-family browsers by instance: profile,
                   headless state, debugging port and who launched them.
                   --all adds a line per helper, --probe checks the debugging
@@ -213,17 +218,18 @@ do {
         let requested = Set(arguments.dropFirst().compactMap(Int32.init))
         guard !requested.isEmpty else { usage(); exit(2) }
         let selected = try enumerator.snapshots().filter { requested.contains($0.identity.pid) }.map {
-            ProcessFinding(process: $0, cpuPercent: 0, isOrphanChromeHelper: false, score: 0, reasons: [])
+            ProcessFinding(process: $0, cpuPercent: 0, isOrphanHelper: false, score: 0, reasons: [])
         }
         let found = Set(selected.map { $0.process.identity.pid })
         for missing in requested.subtracting(found).sorted() { fputs("killdeer: PID \(missing) not found or inaccessible\n", stderr) }
         exit(terminate(selected))
-    case "clean-chrome":
-        let findings = try ProcessDetector(configuration: configuration(arguments)).sample().filter(\.isOrphanChromeHelper)
+    case "clean-orphans", "clean-chrome":
+        guard let scope = OrphanHelperScope(command: command, options: Array(arguments.dropFirst())) else { usage(); exit(2) }
+        let findings = scope.select(try ProcessDetector(configuration: configuration(arguments)).sample())
         render(findings)
         guard !findings.isEmpty else { exit(0) }
         if !arguments.contains("--yes") {
-            print("Terminate all \(findings.count) orphan Chrome helper(s)? [y/N] ", terminator: "")
+            print("Terminate all \(findings.count) orphan helper(s)? [y/N] ", terminator: "")
             guard readLine()?.lowercased() == "y" else { print("Cancelled."); exit(0) }
         }
         exit(terminate(findings))
@@ -259,7 +265,7 @@ do {
                 return instance.helpers.filter { requested.contains($0.identity.pid) }
             }
             exit(terminate(victims.map {
-                ProcessFinding(process: $0.snapshot, cpuPercent: 0, isOrphanChromeHelper: false, score: 0, reasons: [])
+                ProcessFinding(process: $0.snapshot, cpuPercent: 0, isOrphanHelper: false, score: 0, reasons: [])
             }))
         }
         let instances = try ChromeInspector().sample(configuration: configuration(arguments))
