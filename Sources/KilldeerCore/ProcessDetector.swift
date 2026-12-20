@@ -33,9 +33,9 @@ public struct ProcessDetector: Sendable {
 
     public func findings(previous: [ProcessSnapshot], current: [ProcessSnapshot], elapsed: TimeInterval) -> [ProcessFinding] {
         let prior = Dictionary(uniqueKeysWithValues: previous.map { ($0.identity, $0) })
-        // Another user's processes stay out of the Chrome ancestry, as they
-        // did when they were not listed: a nameless browser of theirs must
-        // not count as the parent that keeps a helper of this user connected.
+        // Another user's processes stay out of the ancestry, as they did when
+        // they were not listed: an application of theirs must not count as
+        // the parent that keeps a helper of this user connected.
         let byPID = Dictionary(uniqueKeysWithValues: current.filter { !$0.isReadThroughPS }.map { ($0.identity.pid, $0) })
 
         return current.map { process in
@@ -61,7 +61,7 @@ public struct ProcessDetector: Sendable {
                 seconds = process.sampledAt - previous.sampledAt
             }
             let cpu = seconds > 0 ? Double(delta) / (seconds * 1_000_000_000) * 100 : 0
-            let orphan = isDisconnectedChromeHelper(process, byPID: byPID)
+            let orphan = isDisconnectedHelper(process, byPID: byPID)
             var score = 0
             var reasons: [String] = []
             // Another user's process is listed but never called a runaway. It
@@ -74,37 +74,38 @@ public struct ProcessDetector: Sendable {
             }
             if orphan {
                 score += 40
-                reasons.append("Chrome helper has no connected Chrome ancestor")
+                let app = process.appName ?? "application"
+                reasons.append("\(app) helper has no connected \(app) ancestor")
             }
             if orphan, cpu >= max(10, configuration.cpuThresholdPercent / 4) {
                 score += 20
                 reasons.append("orphan helper is actively consuming CPU")
             }
-            return ProcessFinding(process: process, cpuPercent: cpu, isOrphanChromeHelper: orphan, score: score, reasons: reasons)
+            return ProcessFinding(process: process, cpuPercent: cpu, isOrphanHelper: orphan, score: score, reasons: reasons)
         }
         .sorted { ($0.score, $0.cpuPercent) > ($1.score, $1.cpuPercent) }
     }
 
-    /// Deliberately narrower than `ChromeInspector`, which recognises every
-    /// Chromium-derived browser. Widening the ancestor test here would change
-    /// which processes `clean-chrome` terminates.
+    /// A helper is orphaned when only helpers stand between it and launchd.
+    /// macOS hands every process whose parent dies to launchd, so a helper of
+    /// a crashed instance ends up there even while another instance runs.
+    ///
+    /// Any process that is not a helper keeps it connected, whichever
+    /// application it belongs to. Its path cannot be matched against the
+    /// helper's: the kernel keeps the path as it was passed to exec, so an
+    /// application started through a symlink or a relative path names a
+    /// different bundle from the absolute one it starts its helpers with, and
+    /// a parent whose arguments could not be read has no path at all.
+    /// `clean-orphans` terminates every process judged here, so anything
+    /// uncertain counts as connected, a walk that gave up included.
     ///
     /// A process read through `ps` belongs to someone else and comes without
     /// arguments, so whether it is a disconnected helper cannot be told.
-    private func isDisconnectedChromeHelper(_ process: ProcessSnapshot, byPID: [pid_t: ProcessSnapshot]) -> Bool {
-        guard !process.isReadThroughPS, isChromeHelper(process) else { return false }
-        return ProcessAncestry.nearestAncestor(of: process, byPID: byPID, matching: isChromeBrowser) == nil
-    }
-
-    private func isChromeHelper(_ process: ProcessSnapshot) -> Bool {
-        let text = ([process.name] + process.arguments).joined(separator: " ").lowercased()
-        return text.contains("chrome helper") || (text.contains("google chrome") && text.contains("--type="))
-    }
-
-    private func isChromeBrowser(_ process: ProcessSnapshot) -> Bool {
-        let name = process.name.lowercased()
-        let executable = process.arguments.first?.lowercased() ?? ""
-        return (name == "google chrome" || executable.hasSuffix("/google chrome"))
-            && !process.arguments.contains(where: { $0.hasPrefix("--type=") })
+    private func isDisconnectedHelper(_ process: ProcessSnapshot, byPID: [pid_t: ProcessSnapshot]) -> Bool {
+        guard !process.isReadThroughPS, process.isAppHelper else { return false }
+        if case .ended = ProcessAncestry.search(from: process, byPID: byPID, matching: { !$0.isAppHelper }) {
+            return true
+        }
+        return false
     }
 }

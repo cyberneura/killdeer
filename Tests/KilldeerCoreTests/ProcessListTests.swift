@@ -76,6 +76,6 @@ final class ProcessListTests: XCTestCase {
         let identity = ProcessIdentity(pid: pid, startTime: Date(timeIntervalSince1970: startTime))
         let process = ProcessSnapshot(identity: identity, parentPID: parent, name: name,
                                       executablePath: path, arguments: [], totalCPUTimeNanoseconds: 0)
-        return ProcessFinding(process: process, cpuPercent: 0, isOrphanChromeHelper: false, score: 0, reasons: [])
+        return ProcessFinding(process: process, cpuPercent: 0, isOrphanHelper: false, score: 0, reasons: [])
     }
 }

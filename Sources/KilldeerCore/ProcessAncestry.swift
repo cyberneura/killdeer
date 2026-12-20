@@ -32,4 +32,33 @@ public enum ProcessAncestry {
         }
         return nil
     }
+
+    public enum Search {
+        case found(ProcessSnapshot)
+        /// The chain reached launchd or a parent that is not listed.
+        case ended
+        /// The chain looped or ran past `maximumDepth`, so whether a match
+        /// lies further up is unknown.
+        case undecided
+    }
+
+    /// Like `nearestAncestor`, but keeps "the chain ends here" apart from
+    /// "the walk gave up". Anything that terminates a process on a missing
+    /// ancestor needs the difference: a walk that gave up proves nothing.
+    public static func search(
+        from process: ProcessSnapshot,
+        byPID: [pid_t: ProcessSnapshot],
+        matching predicate: (ProcessSnapshot) -> Bool
+    ) -> Search {
+        var visited: Set<pid_t> = [process.identity.pid]
+        var parent = process.parentPID
+        for _ in 0..<maximumDepth {
+            guard parent > 1, let ancestor = byPID[parent] else { return .ended }
+            guard !visited.contains(parent) else { return .undecided }
+            if predicate(ancestor) { return .found(ancestor) }
+            visited.insert(parent)
+            parent = ancestor.parentPID
+        }
+        return .undecided
+    }
 }

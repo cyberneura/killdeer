@@ -145,7 +145,7 @@ final class ChromeBrowserKindTests: XCTestCase {
     func testTheOutermostBundleIdentifiesAHelper() {
         let helper = "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper"
         XCTAssertEqual(ChromeBrowserKind.detect(executablePath: helper), .chrome)
-        XCTAssertEqual(ChromeBrowserKind.appBundlePath(of: helper), "/Applications/Google Chrome.app")
+        XCTAssertEqual(ProcessSnapshot.outermostAppBundle(in: helper), "/Applications/Google Chrome.app")
     }
 
     func testDefaultDirectoryOnlyAppliesToBundledBrowsers() {
@@ -221,7 +221,7 @@ final class ChromeProfileCatalogTests: XCTestCase {
                 arguments: ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "--user-data-dir=/tmp/agent"],
                 totalCPUTimeNanoseconds: 0
             ),
-            cpuPercent: 0, isOrphanChromeHelper: false, score: 0, reasons: []
+            cpuPercent: 0, isOrphanHelper: false, score: 0, reasons: []
         )
         let inspector = ChromeInspector(catalog: ChromeProfileCatalog { _ in nil }, claudeInChrome: noDisk)
         let instance = inspector.instances(from: [browser]).first
@@ -614,7 +614,7 @@ final class ChromeInspectorTests: XCTestCase {
                 parentPID: 1, name: "Google Chrome", executablePath: chromePath, arguments: [],
                 totalCPUTimeNanoseconds: 0, userID: 502, canTerminate: false, isReadThroughPS: true
             ),
-            cpuPercent: 1, isOrphanChromeHelper: false, score: 0, reasons: []
+            cpuPercent: 1, isOrphanHelper: false, score: 0, reasons: []
         )
 
         let instances = ChromeInspector(catalog: catalog(), claudeInChrome: noDisk).instances(from: [mine, theirs])
@@ -646,7 +646,7 @@ final class ChromeInspectorTests: XCTestCase {
                 residentMemoryBytes: 1_048_576
             ),
             cpuPercent: 1,
-            isOrphanChromeHelper: false,
+            isOrphanHelper: false,
             score: 0,
             reasons: []
         )

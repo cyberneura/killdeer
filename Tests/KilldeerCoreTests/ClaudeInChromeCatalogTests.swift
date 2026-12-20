@@ -852,7 +852,7 @@ final class ClaudeInChromeCatalogTests: XCTestCase {
                 totalCPUTimeNanoseconds: 0,
                 residentMemoryBytes: 0
             ),
-            cpuPercent: 0, isOrphanChromeHelper: false, score: 0, reasons: []
+            cpuPercent: 0, isOrphanHelper: false, score: 0, reasons: []
         )
 
         // Act

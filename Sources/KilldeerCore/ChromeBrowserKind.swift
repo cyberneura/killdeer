@@ -122,15 +122,4 @@ public enum ChromeBrowserKind: String, CaseIterable, Sendable {
         }
         return nil
     }
-
-    /// The outermost `.app` in a path, which is the browser's own bundle even
-    /// for a helper nested inside it.
-    static func appBundlePath(of executablePath: String) -> String? {
-        var bundle = ""
-        for component in executablePath.split(separator: "/") {
-            bundle += "/" + component
-            if component.hasSuffix(".app") { return bundle }
-        }
-        return nil
-    }
 }

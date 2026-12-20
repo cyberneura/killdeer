@@ -13,7 +13,7 @@ processes that keep using the CPU, and lets you stop them. This page shows what 
 - [Ask an AI agent why the Mac is busy](#ask-an-ai-agent-why-the-mac-is-busy)
 - [See what each AI agent session is running](#see-what-each-ai-agent-session-is-running)
 - [Find out which browser your automation is driving](#find-out-which-browser-your-automation-is-driving)
-- [Clean up helpers left behind by Chrome](#clean-up-helpers-left-behind-by-chrome)
+- [Clean up helpers left behind by Chrome and other apps](#clean-up-helpers-left-behind-by-chrome-and-other-apps)
 - [Do the same from the terminal](#do-the-same-from-the-terminal)
 
 ## See the load in the menu bar
@@ -96,10 +96,12 @@ it. `killdeer chrome --probe` checks that each debugging port really answers.
 If a profile has the Claude in Chrome extension, Killdeer shows the ID the extension gave it. Claude Code shows this
 ID when it asks which browser to use, so you can tell the browsers apart. Choosing the ID in the panel copies it.
 
-## Clean up helpers left behind by Chrome
+## Clean up helpers left behind by Chrome and other apps
 
-Sometimes a Chrome helper process keeps running after its browser has quit, and keeps using the CPU. `killdeer
-clean-chrome` finds these helpers, shows them, and asks before stopping them (`--yes` skips the question).
+Sometimes a helper process keeps running after its app has quit or crashed, and keeps using the CPU. This happens to
+Chrome and to apps built on Electron, such as code editors. `killdeer clean-orphans` finds these helpers, shows them,
+and asks before stopping them (`--yes` skips the question). `--app NAME` limits it to apps whose name contains NAME, and `killdeer
+clean-chrome` to the browsers that `killdeer chrome` lists.
 
 ## Do the same from the terminal
 
