@@ -65,7 +65,7 @@ final class AgentChat: ObservableObject {
     }
 
     func askForAdvice() {
-        _ = send("現在の Mac の負荷を分析し、主な原因と優先して試す対処を教えてください。")
+        _ = send("Analyze the current load on this Mac and tell me the main causes and what to try first.")
     }
 
     func interrupt() {

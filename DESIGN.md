@@ -1,218 +1,218 @@
 # Killdeer — Design Document
 
-## 概要
-macOS メニューバーアプリ。暴走したプロセス（特に AI エージェントの孤児 Chrome Helper）を検知して警告し、簡単に Kill できる。
+## Overview
+A macOS menu bar app. It detects runaway processes (especially orphaned Chrome Helpers left behind by AI agents), warns about them, and makes them easy to Kill.
 
-## 名前
-**Killdeer** — 北米の鳥。警戒心が強く「警報を出す」特性 + 名前に `kill` が入っている。
+## Name
+**Killdeer** — a North American bird. It is wary and known for "sounding the alarm", and its name contains `kill`.
 
-## オーナー
+## Owner
 cyberneura
 
-## 技術スタック
-- **Swift (SwiftUI MenuBarExtra + AppKit)** — macOS 専用、クロスプラットフォーム不要。温度・ファン取得には IOKit/SMC/IOReport の C/Objective-C API が必要で、Tauri では FFI が増える。Swift なら FFI 無しで直接叩ける。
-- **Tauri は採用しない** — アイドル約 80MB の WKWebView を抱える、温度/ファンに FFI が要る、macOS 専用でクロスプラットフォームの利点が効かない。
-- **Deployment**: Developer ID + notarization (App Sandbox 非対応、Mac App Store 不可)
-- **常駐**: SMAppService の Login Item
+## Tech stack
+- **Swift (SwiftUI MenuBarExtra + AppKit)** — macOS only; no need for cross-platform support. Reading temperatures and fan speeds needs the C / Objective-C APIs of IOKit / SMC / IOReport, which would mean more FFI under Tauri. Swift can call them directly with no FFI.
+- **No Tauri** — it carries a WKWebView that idles at about 80 MB, temperature / fan readings would need FFI, and the app is macOS only, so the cross-platform advantage does not apply.
+- **Deployment**: Developer ID + notarization (incompatible with the App Sandbox, so no Mac App Store)
+- **Always running**: a Login Item through SMAppService
 
-## MVP 機能 (優先実装)
-1. **プロセス監視**: 1秒周期のスコアリングによる検知 (CPU 閾値 + 孤児プロセス加点、単独判定は誤検知を避ける)
-2. **メニューバーアイコン変化**: 正常 = 通常 / 警告 = 色変化。鳥の右に CPU 使用率のメーター
-   (10% 刻みの縦ゲージ) を常に出す。警告は色、負荷は形で表し、意味を混ぜない。
-   ゲージは 0% でも枠を描き、起動直後にステータス項目の幅が変わらないようにする。
-   **表示スタイルは設定で切り替えられる** (CYBERNEURA-DEV-1099、`MeterStyle`。メニューの
-   Menu Bar Style と Settings… の両方から。UserDefaults の `meterStyle` に保存):
-   鳥 + ゲージ (既定) / リングゲージ (同心円の 2 重。外側が 1 位、内側が 2 位。どちらも 7 時が 0%、時計回りに 5 時が 100%) / 鳥の羽ばたき
-   (0 は静止、値が上がると速く。`FlapRate` が間隔を決め、上限 12.5 fps) / コアごとの縦棒 /
-   コアのヒートマップ (タイルの濃淡 = alpha。17 コア以上は隣同士を平均して 16 本以内。右端に CPU 以外で最上位のメーター) /
-   月の満ち欠け / 天気 (晴れ → 雲 → 雨 → 雷) / コーヒーカップ (液面 = 1 位、100% で溢れる。湯気 = 2 位、読めない時は 1 位) /
-   履歴グラフ (直近 30 回分 = 既定間隔で 5 分。上位 2〜4 個を 1 段ずつ積んだ棒グラフ。段数は設定。
-   テンプレート画像は単色で、重ねると線と面が見分けにくいため段を分ける。2 段は各 7pt で 1pt 刻みの 7 段階、
-   3 段は各 5pt、4 段は各 4pt で、1pt 刻みでは 5・4 段階しか無くメモリ 60% と 80% を見分けられないので
-   0.5pt 刻みの 10・8 段階にする (Retina では 1px、非 Retina では半分の濃さの 1px になる)。`LoadHistory` はスタイルに
-   関係なく毎ポーリングで 4 つとも記録し、切り替え直後から過去分を出す。欠測は棒を描かず隙間にする)。
-   **どの値をどこに描くかはスタイルではなく優先度で決める** (`MeterParameter` = CPU / 温度 / メモリ / スワップ。
-   順位は Settings… で並べ替え、UserDefaults の `meterParameterOrder` に保存。既定は CPU → 温度 → メモリ → スワップ。
-   履歴グラフの段数は `historyGraphRows`、既定 4)。
-   スタイルは描ける数だけ上位から取る (`MeterStyle.slots`)。コア別の 2 スタイルはコアごとの CPU を描く絵なので
-   順位で差し替えない。温度センサーの無い Mac では温度を飛ばして繰り上げる (起動時に決める。
-   1 回の読み損ないで割り当てを入れ替えない)。
-   メモリ = アクティビティモニタの「使用済みメモリ」(アプリ + 確保 + 圧縮。ファイルキャッシュは含めない) ÷ 搭載量。
-   スワップ = 使用量 ÷ **搭載メモリ量** (スワップ総量で割らない。macOS の総量は上限ではなく今あるスワップファイルの合計で、
-   埋まると増えるため、総量比はスワップがある限り高止まりし、悪化した瞬間に下がる)。
-   温度の目盛りは全スタイル共通で 30〜100 °C (`TemperatureMeter`)。
-   コア別と履歴グラフ以外は同じ 10 段階の level から描き、警告は色 (赤) で表す原則は変えない。
-   描画は `MeterArt` (App 側、flipped context。弧は `addArc` でなく時計角の折れ線で描く —
-   flipped context では addArc の clockwise の向きが逆転するため)、判定の算術は Core 側
-   (`MeterStyle.swift`) に置いてテストする。コア別の値は `host_processor_info` の累積 tick 差分
-3. **2段階 Kill**: SIGTERM → 猶予 → SIGKILL (PID 再利用対策で proc start time も照合)
-4. **プロセス詳細表示**: プロセスの役割・引数
-5. **「孤児 Chrome を一括掃除」ボタン**: 最も使われる機能
-6. **システム状況の表示**: CPU 使用率・温度・メモリ・スワップを、優先度順に 1 行ずつメニュー内に常時表示。
-   絵に出ているものは絵のどの部分かを添える (`CPU 12.3% — outer ring`。18pt の絵にラベルを描く余地が無いため)。
-   読めなかった値は行を消さず `—` にする (行が増減すると下の項目がずれる)。温度センサーの無い Mac では
-   温度の行そのものを出さない (起動時に決まり、動作中は増減しない)
-   メニューを開いている間はメニューの中身を固定し、閉じた時に反映する (`MenuContent`)。
-   スキャンで行が増減すると下の項目の位置がずれ、開いていたサブメニューが閉じるため。
-   メニューバーのアイコンは開いている間も更新する
-   **システム全体の警告** (`SystemStrain`): 暴走プロセスが無くても、CPU 使用率が 95% 以上のまま
-   30 秒続いた時 (`PeggedCPUDetector`。解除は 85% 未満。1 回の読みはポーリング間隔ぶんの平均なので、
-   サンプル間の実経過時間を足し上げて 30 秒に達したら警告。欠測は足し上げをやり直す) と、`ProcessInfo.thermalState` が serious 以上の時
-   (Apple の説明で性能への影響が始まる段階。fair は通常作業で出入りするので警告しない) は、
-   アイコンを赤くし、メニューに 1 行出し、始まった時に 1 回だけ通知する。
-   温度状態は `thermalStateDidChangeNotification` で受ける (ポーリングの間に出入りした状態を取りこぼさないため)。
-   温度の閾値で独自に判定しない — スロットリングの有無を知っているのは OS で、
-   温度センサーは private API で機種差がある
-7. **Activity Monitor を開く**: 詳細を見たくなった時の逃げ道
-8. **Chrome インスタンスの一覧**: 起動中の Chromium 系ブラウザを、プロファイル・
-   user-data-dir・headless 有無・デバッグポート・起動元つきでインスタンス単位に出す。
-   AI エージェントに自動操作をさせると同種のブラウザが複数立ち、どれに拡張機能が
-   繋がっているか分からなくなるため。CLI が全項目を出し、メニューは1行の要約を出す
-9. **高負荷プロセスの一覧 (Top Processes)**: Chrome に限らず、暴走判定 (スコア) も通さず、
-   CPU 使用率の上位 5 件 (1% 未満は除く) をメニューに出し、2 段階の押下で Kill できる。
-   暴走判定より前の「何が重いのか」に答えるため。CLI は `killdeer top`。
-   他ユーザーのプロセス (root のデーモン、WindowServer) も一覧に入れる。暴走判定には入れない
-   (終了できないうえ、ps がいつ読んだかが分からず CPU % が概算なので、誤った通知になりうる)。
-   `proc_pidinfo` はそれらを読めないので、setuid root の `/bin/ps` で CPU 時間と RSS を補う
-   (パス・親・開始時刻・ユーザーは権限なしで読める `proc_pidpath` と `kinfo_proc` から取る)。
-   特権ヘルパーは管理者の承認と root 常駐が要り、監視ツールには重すぎるので使わない。
-   代わりに、ps の CPU 時間は 10ms 単位で、スナップショットごとに ps 1 回分 (約 0.1 CPU 秒) かかる。
-   Kill は `kill(2)` の uid の規則で送れるプロセスにだけ出す (macOS はそれ以外にも一部を拒否し、その時は失敗として出る。
-   全プロセスに `kill(pid, 0)` で聞くと、セキュリティソフトに毎スキャン数百件のシグナル検査を見せるのでやらない)。
-   Chrome インスタンスと孤児 helper の判定は、引数の読めない他ユーザーのプロセスを含めず、祖先の探索にも使わない。
-   AI エージェントは他ユーザーのプロセスをエージェントとは判定しないが、祖先はそれらを通ってたどる
-   (自分のセッションが sudo で起動した root の子は、そのセッションに数える)。
-   kernel_task は ps にも出ないので一覧に無い。
-   CPU % はプロセスごとに、2 回の読み取りの実際の間隔で割る (ps の待ち時間で 1 秒の窓がずれるため)
+## MVP features (implemented first)
+1. **Process monitoring**: detection by scoring every second (CPU threshold + extra points for orphaned processes; no single criterion decides on its own, to avoid false positives)
+2. **Menu bar icon changes**: normal = the usual icon / warning = a colour change. A CPU use meter
+   (an upright gauge in 10% steps) is always shown to the right of the bird. Colour expresses warnings and shape expresses load; the two meanings are never mixed.
+   The gauge draws its frame even at 0%, so the status item does not change width right after launch.
+   **The display style can be switched in the settings** (CYBERNEURA-DEV-1099, `MeterStyle`. From both
+   Menu Bar Style in the menu and Settings…. Saved in UserDefaults as `meterStyle`):
+   bird + gauge (default) / ring gauge (two concentric rings: the outer one is the 1st, the inner one the 2nd. Both start at 0% at seven o'clock and run clockwise to 100% at five o'clock) / flapping bird
+   (still at 0, faster as the value rises. `FlapRate` sets the interval, capped at 12.5 fps) / per-core bars /
+   core heatmap (tile shade = alpha. With 17 or more cores, neighbours are averaged down to at most 16. At the right-hand edge, a meter for the top parameter other than the CPU) /
+   moon phase / weather (sun → cloud → rain → thunder) / coffee cup (liquid level = 1st, overflows at 100%. Steam = 2nd, or the 1st when the 2nd cannot be read) /
+   history graph (the last 30 readings = 5 minutes at the default interval. A bar graph that stacks the top 2–4 parameters one row each. The row count is a setting.
+   Template images are a single colour, and overlaid lines and areas are hard to tell apart, so each parameter gets its own row. With 2 rows each is 7 pt, in 7 steps of 1 pt;
+   with 3 rows each is 5 pt and with 4 rows each is 4 pt. In 1 pt steps those would have only 5 and 4 levels and could not tell 60% memory from 80%, so
+   they use 0.5 pt steps for 10 and 8 levels (1 px on Retina; on non-Retina, a 1 px line at half intensity). `LoadHistory` records all four on every poll
+   regardless of the style, so the past is shown right after switching. A missing reading draws no bar and leaves a gap).
+   **Which value is drawn where is decided by priority, not by style** (`MeterParameter` = CPU / temperature / memory / swap.
+   The order is rearranged in Settings… and saved in UserDefaults as `meterParameterOrder`. The default is CPU → temperature → memory → swap.
+   The history graph's row count is `historyGraphRows`, default 4).
+   Each style takes as many parameters from the top as it can draw (`MeterStyle.slots`). The two per-core styles are pictures of the CPU of each core,
+   so the order does not replace what they show. On a Mac with no temperature sensor, the temperature is skipped and the rest move up (decided at launch;
+   a single failed reading does not reshuffle the assignment).
+   Memory = Activity Monitor's "Memory Used" (app + wired + compressed, without the file cache) ÷ installed RAM.
+   Swap = used ÷ **installed RAM** (not ÷ the total swap. On macOS the total is not a limit but the sum of the swap files that currently exist,
+   and it grows as they fill, so a share of the total stays high whenever there is any swap and drops just when things get worse).
+   The temperature scale is 30–100 °C for every style (`TemperatureMeter`).
+   Apart from the per-core styles and the history graph, every style is drawn from the same 10-step level, and the rule that warnings are shown by colour (red) still holds.
+   Drawing lives in `MeterArt` (app side, flipped context. Arcs are drawn as polylines of clock angles rather than with `addArc` —
+   in a flipped context the clockwise direction of addArc is reversed), and the decision arithmetic lives in Core
+   (`MeterStyle.swift`) where it is tested. Per-core values are the cumulative tick deltas of `host_processor_info`
+3. **Two-stage Kill**: SIGTERM → grace period → SIGKILL (the process start time is also checked, to guard against PID reuse)
+4. **Process details**: the process's role and arguments
+5. **"Clean all orphaned Chrome" button**: the most used feature
+6. **System status**: CPU use, temperature, memory and swap are always shown in the menu, one line each, in priority order.
+   For values that appear in the picture, the line says which part of the picture it is (`CPU 12.3% — outer ring`, because an 18 pt picture has no room for labels).
+   A value that could not be read keeps its line and shows `—` (lines appearing and disappearing would shift the items below). On a Mac with no temperature sensor
+   the temperature line is not shown at all (decided at launch; it does not come and go while running).
+   While the menu is open its contents are frozen, and changes are applied when it closes (`MenuContent`),
+   because lines appearing or disappearing on a scan shift the items below and close any open submenu.
+   The menu bar icon keeps updating while the menu is open.
+   **System-wide warnings** (`SystemStrain`): even with no runaway process, when CPU use stays at 95% or more
+   for 30 seconds (`PeggedCPUDetector`. Cleared below 85%. Each reading is an average over one polling interval,
+   so the real elapsed time between samples is added up and the warning fires when it reaches 30 seconds. A missing reading restarts the count), and when `ProcessInfo.thermalState` is serious or higher
+   (the stage at which Apple says performance starts to be affected; fair comes and goes during ordinary work, so it does not warn),
+   the icon turns red, the menu shows one line, and a notification is sent once when it starts.
+   The thermal state is received through `thermalStateDidChangeNotification` (so a state entered and left between polls is not missed).
+   Killdeer does not make its own judgement from temperature thresholds — the OS is what knows whether it is throttling,
+   and the temperature sensors are a private API that differs between models
+7. **Open Activity Monitor**: the way out for when you want more detail
+8. **Chrome instance list**: lists the running Chromium-based browsers one instance at a time, with the profile,
+   user-data-dir, whether it is headless, the debugging port and what launched it.
+   When AI agents automate browsers, several browsers of the same kind start up, and it becomes unclear which one an extension is
+   connected to. The CLI shows every field; the menu shows a one-line summary
+9. **List of heavy processes (Top Processes)**: not limited to Chrome and without going through runaway detection (the score),
+   the menu shows the top 5 processes by CPU use (excluding those under 1%), each of which can be Killed with two presses.
+   This answers "what is heavy?" before anything counts as a runaway. The CLI is `killdeer top`.
+   Other users' processes (root daemons, WindowServer) are included in the list but not in runaway detection
+   (they cannot be terminated, and since there is no telling when ps read them, their CPU % is approximate and could trigger false notifications).
+   `proc_pidinfo` cannot read them, so the CPU time and RSS come from the setuid root `/bin/ps`
+   (the path, parent, start time and user come from `proc_pidpath` and `kinfo_proc`, which can be read without privileges).
+   A privileged helper would need administrator approval and a resident root process, which is too heavy for a monitoring tool, so none is used.
+   The trade-off is that ps reports CPU time in 10 ms units, and each snapshot costs one ps run (about 0.1 CPU seconds).
+   Kill is offered only for processes that the uid rules of `kill(2)` allow signalling (macOS also refuses some others; those show up as failures.
+   Asking every process with `kill(pid, 0)` would show security software hundreds of signal checks per scan, so this is not done).
+   Chrome instance and orphaned helper detection leave out other users' processes, whose arguments cannot be read, and do not use them when walking ancestors either.
+   AI agent detection never counts another user's process as an agent, but does walk ancestors through them
+   (a root child started with sudo by your own session counts towards that session).
+   kernel_task does not appear in ps either, so it is not in the list.
+   CPU % is divided, per process, by the actual interval between its two readings (the wait for ps shifts the one-second window)
 
-10. **AI エージェントのインスタンス一覧 (AI Agents)**: 起動中の Claude Code / Codex を、作業ディレクトリ・
-   起動元・配下のプロセスと CPU / メモリの合計つきでセッション単位に出す。同じエージェントを 20 個以上
-   並行で動かすと、どのセッションがマシンを重くしているのか分からなくなるため。CLI は `killdeer agents`。
-   メニューは 1 行の要約と、その下にプロセス一覧 (CPU 順、各行に 2 段階の Kill)
+10. **AI agent instance list (AI Agents)**: lists the running Claude Code / Codex sessions one at a time, with the working directory,
+   what launched them, the processes under them, and their total CPU / memory. When 20 or more of the same agent
+   run in parallel, it becomes unclear which session is slowing the machine down. The CLI is `killdeer agents`.
+   The menu shows a one-line summary with the list of processes below it (by CPU, each line with a two-stage Kill)
 
-## 次点機能
-- 除外ルール (プロセス名・パターンで無視)
-- Kill 履歴のログ
-- 閾値設定 UI (Settings… の窓の項目は表示スタイル・パラメーターの順位・履歴グラフの段数)
-- Slack 転送
+## Next features
+- Exclusion rules (ignore by process name or pattern)
+- Kill history log
+- Threshold settings UI (the Settings… window holds the display style, the parameter order and the history graph's row count)
+- Forwarding to Slack
 
-## やらないこと (設計判断)
-- **自動 Kill** — 誤検知で作業を壊すリスク大
-- **ファン回転数** — Stats で代替可、差別化点にならない
-- **タブ情報取得** — Accessibility (TCC) が必要で急に面倒になる
-- **App Sandbox** — 温度/ファン取得と互換性が悪い
+## Out of scope (design decisions)
+- **Automatic Kill** — a high risk of breaking work through false positives
+- **Fan speed** — Stats covers it; it would not set the app apart
+- **Reading tab information** — it needs Accessibility (TCC), which suddenly makes things much harder
+- **App Sandbox** — poorly compatible with reading temperatures / fan speeds
 
-## 権限
-- 同一ユーザープロセスの列挙と kill: 特別な権限不要 (Full Disk Access / Accessibility 不要)
-- 温度取得: sudo も entitlement も不要。IOHIDEventSystemClient (private API) で
-  AppleVendor usage page のセンサーを読む。public API ではないので機種差・将来互換性の
-  リスクがある。取得できない場合はメニューから温度の表示だけが消え、CPU 使用率は残る
-- グローバルショートカット: Carbon の `RegisterEventHotKey` を使う。`NSEvent` のグローバル
-  モニタは Accessibility 権限が要り、しかも見るだけでキーを前面アプリにも渡してしまう
-- ネットワーク: インターフェイス合計は `NET_RT_IFLIST2` のカウンタ (sudo 不要)。フィールドは 64 bit だが、
-  OS 以外のアプリには KiB に丸めて 32 bit に切った値が来るので 4 GiB で一周する。1 回の一周は差分で戻す。
-  ただし増分が 2 GiB 未満の時だけ。同じ名前で作り直されたインターフェイス (USB アダプタの抜き差し) を
-  一周と取り違えて数 GB/s と出さないため
-  internet / LAN の内訳は `nettop -m route` の route 別カウンタ (sudo 不要、出力形式は非公開)
+## Permissions
+- Listing and killing the same user's processes: no special permission needed (no Full Disk Access / Accessibility)
+- Reading temperatures: neither sudo nor an entitlement is needed. The sensors on the AppleVendor usage page are read through
+  IOHIDEventSystemClient (a private API). It is not a public API, so there is a risk of differences between models and of future
+  incompatibility. If it cannot be read, only the temperature disappears from the menu; the CPU use remains
+- Global shortcut: uses Carbon's `RegisterEventHotKey`. A global `NSEvent`
+  monitor needs the Accessibility permission, and it only watches, so the key is still passed to the frontmost app
+- Network: interface totals come from the `NET_RT_IFLIST2` counters (no sudo). The fields are 64 bit, but
+  apps other than the OS get values rounded to KiB and truncated to 32 bit, so they wrap at 4 GiB. A single wrap is undone from the delta,
+  but only when the increase is under 2 GiB, so that an interface recreated under the same name (unplugging and replugging a USB adapter) is not
+  mistaken for a wrap and reported as several GB/s.
+  The internet / LAN breakdown comes from the per-route counters of `nettop -m route` (no sudo; the output format is undocumented)
 
-## 技術的注意点
-- **internet と LAN の分け方**: macOS は route ごとにバイト数を数え、宛先ごとに複製した host route の
-  通信を複製元の route にも足す。そのため default route とゲートウェイ経由のネットワーク route の合計が
-  internet、ゲートウェイの無い (リンク直結の) サブネット route の合計がローカルネットワーク (LAN) になる。宛先アドレスが
-  プライベートかどうかでは分けない。ゲートウェイの向こうのプライベートアドレスは LAN ではない。
-  トンネル (utun など) の default は数えない。VPN の中身と、物理インターフェイスを通る暗号化後の
-  通信を二重に数えるため。キーごとに差分を取り、逆行したキー (Wi-Fi 再接続で作り直された route)
-  だけを除く。合計どうしを引くと、リセットが他の route の通信を打ち消す
-- **nettop のコスト**: `nettop -m route` は 1 回で CPU 0.08〜0.4 秒 (route 数と負荷による) を使う。
-  CPU を見張るアプリが自分で CPU を使わないよう、5 秒以上の間隔で、internet / LAN を表示中の時だけ動かす。
-  表示を消して付け直しても、前回の実行から 5 秒は空ける
-- **ブラウザの同定**: プロセス名ではなく実行パス中の `.app` バンドル名で判定する。Electron アプリが
-  同じ Chromium ヘルパーを抱えており、名前で判定するとエディタのヘルパーを Chrome に数えてしまう。
-  実行パスは `argv[0]` ではなくカーネルが記録したものを `KERN_PROCARGS2` から読む
-  (`argv[0]` は親が渡した文字列にすぎず、詐称できる)。ブラウザ本体は `Frameworks/` 配下に
-  居ないことでヘルパーと区別する (`chrome_crashpad_handler` は `--type=` を持たないため、
-  引数だけでは本体と見分けがつかない)
-- **crashpad ハンドラの帰属**: Crashpad は二重 fork でハンドラを launchd 直下に置くため、
-  親をたどってもブラウザに届かない。祖先たどりだけで孤児と判定すると、**稼働中のブラウザ 1 つにつき
-  必ず偽の孤児行が 1 つ出る**。`--database=<dir>/Crashpad` で帰属させるが、これだけでは足りない:
-  `--user-data-dir` を指定した Chrome もクラッシュは既定ディレクトリに書くため、
-  使い捨てプロファイルを見分けたいという本来の用途でちょうど一致しない。その場合は
-  起動元のインストール (`.app` バンドル) で決める。同じインストールから複数のブラウザが
-  動いている時はハンドラの帰属先を決められないので、どのインスタンスにも入れない
-  (当てずっぽうで片方に入れない)
-- **孤児ヘルパーの判定** (`scan` の加点と `clean-orphans`): Chrome に限らず、全アプリを同じ規則で判定する。
-  ヘルパーは「外側の `.app` の `Contents` の中にある入れ子の `.app` の `Contents/MacOS` にある実行ファイルで、空でない `--type=` を持つ」
-  プロセス。パスは `proc_pidpath` の解決済みのもの (symlink や `.` を含む起動パスで、入れ子の中か外かが変わらないように)。
-  アプリ本体や `Resources` のツールは、引数に `--type=` があってもヘルパーにしない。`--type=` は Chromium /
-  Electron 共通の印で、入れ子バンドルのログイン項目や crashpad ハンドラは持たない (これらは
-  アプリが動いたまま launchd 直下に付け替えられるので、入れ子バンドルだけで判定すると誤検出する)。
-  親をたどってヘルパーしか無いまま launchd (または一覧に無い親) に着いたら孤児。ヘルパーでない
-  プロセスに 1 つでも当たれば、どのアプリのものでもつながっているとみなす。親のパスでバンドルを
-  照合しないのは、カーネルが exec に渡されたままのパスを持つため (symlink や相対パスで起動した本体は、
-  ヘルパーの絶対パスと別のバンドルに見える。引数が読めなかった親はパスが空)。macOS は親が死んだ
-  プロセスを必ず launchd に付け替えるので、クラッシュした 2 つ目のインスタンス (Playwright の Chrome など) の
-  ヘルパーは、同じアプリが別に動いていても孤児になる。たどりがループや 32 段超えで打ち切られた時は
-  孤児にしない。`clean-*` は判定した全部を殺すので、不確かなものは残す。既知の限界: 入れ子の
-  ヘルパー (`--type=` 付き) を、アプリが動いたまま意図的に launchd 直下で動かし続けるアプリがあれば、
-  それを孤児と誤判定する (Chrome / VS Code / Orca / 1Password の実機走査では見つかっていない)。`--type` は Chromium と同じ読み方をする
-  (各引数の前後の空白を除いてから読む、最後の指定が勝つ、`-type` も同じ、`--` 以降は見ない)。バンドルの外の実行ファイルは対象外 (任意の CLI が `--type=` を取り得る)。
-  crashpad ハンドラは `ChromeInspector` の孤児行には入るが、ここでは対象外。`clean-chrome` は
-  `killdeer chrome` が扱うブラウザの孤児だけに絞る。clean 系の引数は厳密に読み、知らない引数や
-  `--app` の重複は使い方の表示で止める (書き間違いで絞り込みが外れると、全アプリが対象になるため)
-- **既定プロファイル**: `--profile-directory` が無い時に `Default` と決め打ちしない。Chromium は
-  最後に使ったプロファイルを開き直すので、`Local State` の `profile.last_used` を読む
-  (このキーを書かないブラウザもあり、その時だけ `Default` にフォールバックする)
-- **Claude in Chrome の ID**: 拡張機能 (`fcoeoabgfenejglbffodgkkbkcdhcgfn`) の `chrome.storage.local` のキー
-  `bridgeDeviceId` を、`<profile>/Local Extension Settings/<拡張機能 ID>/` の LevelDB から直接読む。
-  ブラウザが LOCK を持っているので LevelDB ライブラリは使えず、依存も増やさないため log / table / Snappy を
-  自前で読む (`LevelDB.swift`)。MANIFEST は読まず、全ファイルから最大シーケンス番号のエントリを採る。
-  削除済みキーを落とす compaction の直後、置き換えられた古い table が消えるまでの間だけ古い値が見えうるが、
-  次の読み直しで直る。log と table の CRC を検証し、書き込み中の log 末尾や化けた値を弾く。ファイルは
-  1 つずつ上限付きで読み、必要なエントリだけを残す。一覧が取れない時は「無い」と区別して前回値を残す。
-  想定する失敗は破損・書き込み途中・compaction による入れ替えで、どれもトラップ・ハング・際限ない確保に
-  つながらないようにしてある (ファイルごと・ブロックごと・テーブルごとの上限、非ブロッキングの open)。
-  プロファイルに書き込める者が作った敵対的なファイルで遅くできる余地 (大量のファイルなど) は残している。
-  その者はすでにこのユーザーとして何でもできるので、そこまでは守らない入力はすべて壊れている前提で範囲チェックし、トラップする経路を作らない。読めない時は
-  その行を出さないだけにする。ファイル一覧 (名前・サイズ・更新時刻) が変わらない限り読み直さず、
-  確認自体も 30 秒に 1 回。compaction 中にファイルが消えて読めなかった時は前回の ID を残し、次の周期で読み直す
-- **エージェントの同定**: プロセス名ではなくカーネルが記録した実行パスで判定する。Claude Code の
-  インストーラは `claude` をバージョン番号の名前のファイルへのシンボリックリンクにするため、プロセス名は
-  `2.1.331` のようになり名前では見つけられない (実行パスにはリンク名 `claude` が残る)。npm 版は
-  node / bun が実行ファイルなので、引数のスクリプトパスで判定する。大文字小文字を区別する:
-  デスクトップアプリ本体は `Claude` / `Codex` で、セッションではない。Claude Code は検索ツールを同じ実行ファイルに
-  内蔵し `argv[0]` で切り替える (シェルの `grep` / `find` は同じファイルを `ugrep` / `rg` / `bfs` の名前で起動する) ので、
-  `argv[0]` が `claude` でも実行ファイル名でもないものはエージェントに数えず、その名前のプロセスとして出す
-- **エージェントのグルーピング**: 祖先にエージェントが居ないエージェントプロセスをルートにし、子孫を
-  すべてまとめる。入れ子 (Claude Code から起動した `codex exec`) は外側のセッションに含める — その負荷は
-  外側のセッションが起こしたものなので。各プロセスの帰属先は親の結果から 1 回ずつ決めるので、深さの上限は無い。
-  二重 fork で launchd 直下に移ったプロセスは親をたどれないのでどのセッションにも入れない
-- **エージェントの表示名**: node / python 等は直後の引数がファイルパスに見える時だけスクリプト名を添える。
-  `node -e` / `python -c` の次の語はプログラム本文で、トークンを含み得るためメニューに出さない
-- **エージェントの起動元**: ルートから親をたどり、シェルや `login` を飛ばして一番外側の名前を出す
-  (シェルではなくターミナルやエディタ)。ターミナルは `login` (root 所有) 経由でシェルを起動するが、
-  他ユーザーのプロセスは `proc_pidinfo` で読めずスナップショットに無い。そこだけ `sysctl KERN_PROC_PID`
-  (他ユーザーのプロセスでも pid / ppid / 名前を返す) で補う
-- **孤児ヘルパー検出**: `--remote-debugging-port` はブラウザ本体側、renderer 単独では見えない。親が生きたまま renderer だけ高負荷もあり。孤児化は「強い加点要素」に留める
-- **プロセス管理**: AppKit の NSWorkspace または sysinfo 相当の Swift 実装でプロセス列挙。kill は `kill(pid, SIGTERM)` → 猶予 → `kill(pid, SIGKILL)`
-- **温度センサー**: センサー名は機種依存。`tdie` を含むものが SoC のダイ温度で、その最大値を出す。
-  `tdie` を持たない機種では種類を問わず最も高い値を出すので、SSD やバッテリーの温度が出ることがある。
-  無効値 (-1.9 等) を返すセンサーが混ざるので範囲で弾く。1センサーにつき1往復かかるため
-  (39個で約44ms、ダイ16個なら約14ms)、読む対象を起動時に絞る
-- **CPU 使用率**: `host_statistics(HOST_CPU_LOAD_INFO)` の累積 tick 差分。公開 API
-- **メモリ・スワップ**: `host_statistics64(HOST_VM_INFO64)` と `sysctl vm.swapusage`。公開 API、権限不要
-- **参照実装**: exelban/Stats (Swift) or lablup/all-smi (Rust, IOReport+SMC, sudoless)
-- **macsmc crate は使わない** — 最終更新 2020-07、Apple Silicon 発売前
-- **ライセンス表示**: `LICENSE` (MIT) と `THIRD-PARTY-NOTICES.txt` を、生成した
-  `Sources/KilldeerCore/Licenses.swift` でバイナリに埋め込み、`killdeer --license` と
-  メニューの Third-Party Licenses… で出す。**依存を足す・上げる時、`LICENSE` を変える時は
-  `scripts/generate-third-party-notices.sh` を流し直して 2 ファイルともコミットする**
-  (release.yml の test job が `--check` で古さを検出し、テストが埋め込みとファイルの一致を見る)。
-  現状は依存ゼロなので「同梱ライブラリ無し」の定型文を書く。スクリプトはパッケージ依存か
-  binary target があると止まる (`swift package dump-package` で判定。swift の無い環境では
-  `Package.swift` の文字列検索で代用する) ので、依存を足したら
-  `Package.resolved` の pins と `.build/checkouts/*/LICENSE*` を読むよう拡張すること
+## Technical notes
+- **Splitting internet from LAN**: macOS counts bytes per route, and adds the traffic of a host route cloned per destination
+  to the route it was cloned from as well. So the sum of the default route and the network routes through a gateway is
+  internet, and the sum of the subnet routes with no gateway (directly attached to the link) is the local network (LAN). Traffic is not split by whether
+  the destination address is private: a private address beyond a gateway is not LAN.
+  The default route of a tunnel (utun etc.) is not counted, because that would count both the contents of the VPN and the encrypted
+  traffic that passes through the physical interface. Deltas are taken per key, and only keys that went backwards (routes recreated by a Wi-Fi reconnect)
+  are dropped. Subtracting totals from each other would let a reset cancel out the traffic of other routes
+- **The cost of nettop**: one run of `nettop -m route` uses 0.08–0.4 CPU seconds (depending on the number of routes and the load).
+  So that an app watching the CPU does not use the CPU itself, it runs at intervals of 5 seconds or more, and only while internet / LAN is displayed.
+  Turning the display off and on again still leaves 5 seconds since the previous run
+- **Identifying browsers**: by the `.app` bundle name in the executable path, not by the process name. Electron apps
+  carry the same Chromium helpers, and judging by name would count an editor's helpers as Chrome.
+  The executable path is the one the kernel recorded, read from `KERN_PROCARGS2`, not `argv[0]`
+  (`argv[0]` is just a string passed by the parent and can be spoofed). The browser itself is told apart from its helpers by not living
+  under `Frameworks/` (`chrome_crashpad_handler` has no `--type=`, so
+  the arguments alone cannot distinguish it from the browser itself)
+- **Attributing the crashpad handler**: Crashpad double-forks to place the handler directly under launchd, so
+  walking up the parents never reaches the browser. Judging orphans by the ancestor walk alone would
+  **always show one false orphan line for every running browser**. The handler is attributed by `--database=<dir>/Crashpad`, but that is not enough:
+  a Chrome given `--user-data-dir` still writes crashes to the default directory, so
+  it fails to match in exactly the original use case of telling disposable profiles apart. In that case the
+  installation it was launched from (the `.app` bundle) decides. When several browsers are running from the same installation,
+  the handler's owner cannot be determined, so it is put in no instance
+  (rather than guessing one of them)
+- **Detecting orphaned helpers** (the extra points in `scan` and `clean-orphans`): not limited to Chrome; every app is judged by the same rule.
+  A helper is a process that is "an executable in `Contents/MacOS` of a nested `.app` inside the `Contents` of an outer `.app`, with a non-empty `--type=`".
+  The path is the resolved one from `proc_pidpath` (so that a launch path containing symlinks or `.` does not change whether it is inside the nested bundle).
+  The app's own executable and tools in `Resources` are never helpers, even with `--type=` in their arguments. `--type=` is the mark shared by Chromium and
+  Electron; login items in nested bundles and crashpad handlers do not carry it (these are
+  reparented under launchd while the app keeps running, so judging by the nested bundle alone would give false positives).
+  If walking up the parents reaches launchd (or a parent not in the list) with nothing but helpers on the way, it is an orphan. If it meets even one process
+  that is not a helper, it is considered connected, whichever app that process belongs to. The parent's path is not matched against the bundle
+  because the kernel keeps the path exactly as it was passed to exec (an app started through a symlink or a relative path
+  looks like a different bundle from the helper's absolute path; a parent whose arguments could not be read has an empty path). macOS always reparents a process whose parent died
+  to launchd, so the helpers of a crashed second instance (such as Playwright's Chrome)
+  are orphans even if the same app is running separately. If the walk is cut off by a loop or by going over 32 levels, the process is
+  not an orphan. `clean-*` kills everything it detects, so anything uncertain is left alone. Known limitation: if an app
+  deliberately keeps a nested helper (with `--type=`) running directly under launchd while the app is running,
+  it is misjudged as an orphan (none was found in live scans of Chrome / VS Code / Orca / 1Password). `--type` is read the same way Chromium reads it
+  (whitespace around each argument is trimmed before reading, the last occurrence wins, `-type` is the same, nothing after `--` is read). Executables outside a bundle are excluded (any CLI might take `--type=`).
+  The crashpad handler goes into the orphan lines of `ChromeInspector` but is excluded here. `clean-chrome`
+  narrows the cleanup to orphans of the browsers that `killdeer chrome` handles. The clean commands parse their arguments strictly; an unknown argument or a
+  repeated `--app` stops with the usage text (because a typo that drops the filter would target every app)
+- **The default profile**: when `--profile-directory` is absent, do not assume `Default`. Chromium
+  reopens the last used profile, so `profile.last_used` in `Local State` is read
+  (some browsers do not write this key, and only then does it fall back to `Default`)
+- **The Claude in Chrome ID**: the key `bridgeDeviceId` in the `chrome.storage.local` of the extension (`fcoeoabgfenejglbffodgkkbkcdhcgfn`)
+  is read directly from the LevelDB in `<profile>/Local Extension Settings/<extension ID>/`.
+  The browser holds the LOCK, so a LevelDB library cannot be used, and to avoid adding a dependency the log / table / Snappy formats are
+  read by our own code (`LevelDB.swift`). The MANIFEST is not read; the entry with the highest sequence number across all files is taken.
+  Right after a compaction that drops deleted keys, an old value may be visible until the replaced old table is removed,
+  but the next reread fixes it. The CRCs of log and table are verified, rejecting the tail of a log being written and corrupted values. Files are
+  read one at a time with a size limit, keeping only the entries needed. When the file list cannot be read, that is distinguished from "not there" and the previous value is kept.
+  The expected failures are corruption, a write in progress and replacement by compaction, and none of them can lead to a trap, a hang or unbounded allocation
+  (limits per file, per block and per table, and non-blocking opens).
+  There is still room for hostile files made by someone who can write to the profile to slow it down (a huge number of files, for example).
+  That person can already do anything as this user, so that much is not defended against. All input is assumed to be broken and range-checked, with no path that traps. When it cannot be read,
+  that line is simply not shown. It is not reread unless the file list (names, sizes, modification times) changes,
+  and even that check happens once every 30 seconds. If a file disappears during a compaction and cannot be read, the previous ID is kept and it is reread on the next cycle
+- **Identifying agents**: by the executable path the kernel recorded, not by the process name. The Claude Code
+  installer makes `claude` a symbolic link to a file named after the version number, so the process name
+  looks like `2.1.331` and cannot be found by name (the executable path still holds the link name `claude`). In the npm version
+  node / bun is the executable, so it is identified by the script path in the arguments. Matching is case-sensitive:
+  the desktop apps themselves are `Claude` / `Codex` and are not sessions. Claude Code builds its search tools into the same executable
+  and switches between them by `argv[0]` (the shell's `grep` / `find` launch the same file under the names `ugrep` / `rg` / `bfs`), so
+  a process whose `argv[0]` is neither `claude` nor the executable's file name is not counted as an agent and is shown as a process of that name
+- **Grouping agents**: an agent process with no agent among its ancestors becomes a root, and all of its descendants
+  are grouped under it. Nested agents (`codex exec` started from Claude Code) are included in the outer session — their load
+  was caused by the outer session. Each process's owner is decided once from its parent's result, so there is no depth limit.
+  A process that moved directly under launchd through a double fork cannot be traced to its parent, so it is put in no session
+- **Agent display names**: for node / python etc., the script name is added only when the next argument looks like a file path.
+  The word after `node -e` / `python -c` is the program text itself, which may contain tokens, so it is not shown in the menu
+- **What launched an agent**: walks up the parents from the root, skipping shells and `login`, and shows the outermost name
+  (a terminal or editor rather than a shell). Terminals start the shell through `login` (owned by root), but
+  other users' processes cannot be read with `proc_pidinfo` and are not in the snapshot. Only that gap is filled with `sysctl KERN_PROC_PID`
+  (which returns the pid / ppid / name even for other users' processes)
+- **Detecting orphaned helpers**: `--remote-debugging-port` is on the browser process; a renderer alone does not show it. A renderer can also be under heavy load while its parent is alive. Being orphaned is kept as a "strong bonus factor" only
+- **Process management**: processes are listed with AppKit's NSWorkspace or a Swift equivalent of sysinfo. Kill is `kill(pid, SIGTERM)` → grace period → `kill(pid, SIGKILL)`
+- **Temperature sensors**: sensor names depend on the model. Those containing `tdie` are the SoC die temperatures, and their maximum is shown.
+  On models without `tdie`, the highest value of any kind is shown, so an SSD or battery temperature may appear.
+  Some sensors return invalid values (-1.9 etc.), which are rejected by range. Each sensor costs one round trip
+  (about 44 ms for 39 sensors, about 14 ms for 16 die sensors), so the set to read is narrowed down at launch
+- **CPU use**: cumulative tick deltas of `host_statistics(HOST_CPU_LOAD_INFO)`. A public API
+- **Memory and swap**: `host_statistics64(HOST_VM_INFO64)` and `sysctl vm.swapusage`. Public APIs, no permission needed
+- **Reference implementations**: exelban/Stats (Swift) or lablup/all-smi (Rust, IOReport+SMC, sudoless)
+- **No macsmc crate** — last updated 2020-07, before Apple Silicon was released
+- **License notices**: `LICENSE` (MIT) and `THIRD-PARTY-NOTICES.txt` are embedded in the binary through the generated
+  `Sources/KilldeerCore/Licenses.swift`, and shown by `killdeer --license` and
+  Third-Party Licenses… in the menu. **When adding or upgrading a dependency, or changing `LICENSE`,
+  rerun `scripts/generate-third-party-notices.sh` and commit both files**
+  (the release.yml test job detects staleness with `--check`, and a test checks that the embedded text matches the files).
+  There are no dependencies at present, so it writes the boilerplate "no bundled libraries". The script stops if there is a package dependency or
+  a binary target (judged with `swift package dump-package`; in an environment without swift, a string search of
+  `Package.swift` stands in), so when adding a dependency, extend it to read
+  the pins in `Package.resolved` and `.build/checkouts/*/LICENSE*`
 
-## 進め方
-1. まず小さな CLI で「孤児 Chrome の検出と一括 kill」だけを作り、どのくらいの頻度で当たるか実測する
-2. 価値が確認できたら、その判定ロジックを SwiftUI MenuBarExtra に載せる
-3. ファン回転数はやらない
+## How we proceed
+1. First build a small CLI that only "detects orphaned Chrome and kills them all at once", and measure how often it hits
+2. Once its value is confirmed, put that detection logic into a SwiftUI MenuBarExtra
+3. Fan speed is not done
