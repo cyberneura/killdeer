@@ -21,7 +21,9 @@ struct KilldeerApp {
         let application = mainMenu.addItem(withTitle: "Killdeer", action: nil, keyEquivalent: "")
         let appMenu = NSMenu(title: "Killdeer")
         appMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
-        appMenu.addItem(withTitle: "Quit Killdeer", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        // No key equivalent: QuitConfirmation handles ⌘Q, and one that it
+        // missed must not quit unasked.
+        appMenu.addItem(withTitle: "Quit Killdeer", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
         application.submenu = appMenu
 
         // An accessory app does not show this menu bar, but AppKit still
@@ -54,6 +56,7 @@ private final class KilldeerDelegate: NSObject, NSApplicationDelegate, NSPopover
     private lazy var hotKey = DashboardHotKey { [unowned self] in self.dashboardWindow.toggle() }
     private lazy var chat = AgentChat(monitor: monitor, settings: agentSettings)
     private let loginItem = LoginItemController()
+    private let updater = Updater()
     private lazy var item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let images = MeterImageCache()
     private lazy var flap = FlapClock(monitor: monitor, settings: settings)
@@ -72,6 +75,7 @@ private final class KilldeerDelegate: NSObject, NSApplicationDelegate, NSPopover
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        QuitConfirmation.install()
         SettingsWindow.environment = SettingsWindow.Environment(
             settings: settings, monitor: monitor, agentSettings: agentSettings,
             dashboardSettings: dashboardSettings, hotKey: hotKey
@@ -119,6 +123,7 @@ private final class KilldeerDelegate: NSObject, NSApplicationDelegate, NSPopover
            event.type == .rightMouseUp || (event.type == .leftMouseUp && event.modifierFlags.contains(.control)) {
             popover.performClose(nil)
             item.menu = StatusMenu.make(monitor: monitor, settings: settings, loginItem: loginItem,
+                                        updater: updater,
                                         openDashboardWindow: { [unowned self] in self.dashboardWindow.show() })
             button.performClick(nil)
             item.menu = nil

@@ -21,6 +21,8 @@ Website: https://www.cyberneura.com/app/killdeer
 - **AI agent sessions and browsers.** See which Claude Code or Codex session started what, and which Chrome your
   automation is driving (profile, debugging port, Claude in Chrome ID).
 - **Command line.** `killdeer top`, `scan`, `kill`, `chrome`, `agents`, `clean-orphans` and `clean-chrome`.
+- **Updates from the menu.** **Check for Updates…** finds, downloads and installs a new version when you ask; it
+  never checks on its own.
 
 ## Installation
 
@@ -35,6 +37,10 @@ Or build from source (see below).
 ## Menu bar app
 
 Open Killdeer from Spotlight or Launchpad. It has no Dock icon; click the menu bar item to open the dark-themed System Monitor panel anchored below the icon. Click outside the panel to dismiss it. Press **⌘⌥⇧K** anywhere to open the same dashboard in a window of its own, centred on the screen under the pointer, and press it again to close it; **Open Dashboard Window** in the secondary-click menu does the same. The window is there for when a menu bar manager has hidden the item, which would take a popover off screen with it. Secondary-click the item for numeric system readings, the last scan’s top processes, **Settings**, and **About Killdeer**. Cached process actions are available for 30 seconds after a scan. The item turns red when something is running away. By default that item is the bird with a small upright meter beside it that fills with the system's CPU use, in steps of ten percent, so the load is visible without opening the menu.
+
+**Check for Updates…** in the secondary-click menu asks GitHub for the latest release and, if it is newer, offers to download and install it and restart Killdeer. Killdeer never checks by itself. Homebrew users can keep using `brew upgrade --cask killdeer` instead.
+
+⌘Q in a Killdeer window does not quit at once: it asks **Quit Killdeer?**, and **Quit** or a second ⌘Q quits. **Quit** in the secondary-click menu quits without asking.
 
 The item also turns red when the whole machine is in trouble rather than one process: when the CPU has stayed at 95% or more for thirty seconds, and when macOS reports a thermal state of serious or critical, which is where it starts holding performance back to shed heat. The panel shows which condition triggered it (`⚠ CPU stuck at full load`, `⚠ Thermal throttling`), and a notification is posted once when either begins. The CPU warning clears when the load falls below 85%.
 
@@ -89,11 +95,13 @@ scripts/local-deploy.sh         # signed and notarized, into /Applications
 
 `scripts/make-icon.sh` re-renders `packaging/AppIcon.png` from `packaging/AppIcon.svg` and needs `librsvg`. Run it when the icon changes, then run `scripts/generate-macos-icons.sh` (macOS with Xcode) to rebuild `packaging/icons/`, and commit the results. See `resources/app-icons/README.md`.
 
-Killdeer uses Apple system frameworks and bundles the Beckwell AI Chat engine. Swift builds require no JavaScript tooling. To refresh the embedded engine, initialize or update `vendor/beckwell-ai-chat` with Git, then run `scripts/update-beckwell-engine.sh` with Node.js and npm.
+Killdeer uses Apple system frameworks, Sparkle (a Swift package, embedded in the app by `make-app.sh`), and bundles the Beckwell AI Chat engine. Swift builds require no JavaScript tooling. To refresh the embedded engine, initialize or update `vendor/beckwell-ai-chat` with Git, then run `scripts/update-beckwell-engine.sh` with Node.js and npm.
 
 ## Releasing
 
 `VERSION` decides releases: on every push to main the workflow asks whether the version in that file is already published, and builds, signs, notarizes and publishes it if it is not. So a push that leaves an unpublished version in place still releases it, and re-pushing a published one does nothing. `scripts/release.sh [patch|minor|major]` picks the next number, pushes it and follows the run.
+
+Each release also carries `appcast.xml`, the Sparkle feed that **Check for Updates…** reads from `releases/latest/download/appcast.xml`. The workflow signs the stapled dmg with the EdDSA key in the `SPARKLE_ED_PRIVATE_KEY` secret (`scripts/make-appcast.sh`) and checks that signature against the `SUPublicEDKey` of the app inside the dmg before it uploads anything.
 
 ## Usage
 
@@ -241,7 +249,7 @@ Killdeer is released under the [MIT License](LICENSE).
 
 ## Third-party licenses
 
-[THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) lists the open source libraries Killdeer bundles. At present there are none: Killdeer has no package dependencies and links only Apple system frameworks, which are part of macOS.
+[THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) lists the open source libraries Killdeer bundles: [Sparkle](https://github.com/sparkle-project/Sparkle) (MIT, with the licenses of the code it includes), which ships as `Sparkle.framework` inside the app, and the Beckwell AI Chat engine. Everything else Killdeer links is an Apple system framework, part of macOS.
 
 The same text, preceded by Killdeer's own license, is compiled into both executables. Read it with `killdeer --license`, or from **Third-Party Licenses…** in the menu bar app's menu.
 
@@ -251,4 +259,4 @@ The file is generated, together with `Sources/KilldeerCore/Licenses.swift` which
 scripts/generate-third-party-notices.sh
 ```
 
-and commit both files. The release workflow runs it with `--check` and fails if either is stale.
+and commit both files. The release workflow runs it with `--check` and fails if either is stale. Sparkle's license text is kept in `vendor-licenses/Sparkle@<version>/LICENSE`; after changing the Sparkle version in `Package.swift`, copy the new release's `LICENSE` there (from `.build/artifacts/sparkle/Sparkle/LICENSE`) and remove the old directory.

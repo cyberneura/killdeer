@@ -47,5 +47,19 @@
 	<true/>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<!--
+	  Sparkle (Check for Updates…). The feed is the appcast.xml that the
+	  Release workflow attaches to every release, so releases/latest always
+	  names the newest one. Automatic checks are off and set off explicitly:
+	  left unset, Sparkle asks on the second launch whether to turn them on.
+	  The public key is the counterpart of the SPARKLE_ED_PRIVATE_KEY secret.
+	  Changing it after a release strands every copy already installed.
+	-->
+	<key>SUFeedURL</key>
+	<string>https://github.com/cyberneura/killdeer/releases/latest/download/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>__SPARKLE_PUBLIC_ED_KEY__</string>
+	<key>SUEnableAutomaticChecks</key>
+	<false/>
 </dict>
 </plist>

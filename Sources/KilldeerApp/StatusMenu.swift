@@ -7,6 +7,7 @@ enum StatusMenu {
         monitor: ProcessMonitor,
         settings: MeterSettings,
         loginItem: LoginItemController,
+        updater: Updater,
         openDashboardWindow: @escaping () -> Void
     ) -> NSMenu {
         let menu = NSMenu()
@@ -42,6 +43,9 @@ enum StatusMenu {
         menu.addAction("Settings", perform: SettingsWindow.show)
         menu.addAction("About Killdeer", perform: AboutWindow.show)
         menu.addAction("Third-Party Licenses", perform: LicenseWindow.show)
+        if updater.isAvailable {
+            menu.addAction("Check for Updates…", enabled: updater.canCheckForUpdates, perform: updater.checkForUpdates)
+        }
         menu.addItem(.separator())
         menu.addAction("Quit") { NSApp.terminate(nil) }
         return menu

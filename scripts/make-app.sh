@@ -2,8 +2,8 @@
 # Builds dist/Killdeer.app into dist/, ready to run or to be put in a dmg.
 #
 # SwiftPM produces bare executables, so the .app around them is assembled here:
-# the universal binaries, packaging/icons/{icon.icns,Assets.car}, and
-# packaging/Info.plist with the version and build time filled in.
+# the universal binaries, Sparkle.framework, packaging/icons/{icon.icns,Assets.car},
+# and packaging/Info.plist with the version and build time filled in.
 #
 #   scripts/make-app.sh                        # unsigned; for local use
 #   scripts/make-app.sh --sign "Developer ID Application: ..."
@@ -80,6 +80,12 @@ for binary in killdeer-app killdeer; do
   esac
 done
 
+# killdeer-app finds it through its @executable_path/../Frameworks rpath (see
+# Package.swift). ditto keeps the framework's Versions/Current symlinks, which
+# cp -R without -P would not guarantee and which codesign requires.
+mkdir -p "$APP/Contents/Frameworks"
+ditto "$BIN_PATH/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"
+
 # The size-specific icon.icns and the matching asset catalog are committed and
 # verified by scripts/generate-macos-icons.sh. A plain sips + iconutil pass would
 # store 16/32px as PNG (icp4/icp5, which IconServices can miscolour) and leave
@@ -98,6 +104,13 @@ if grep -q "<string>__VERSION__</string>" "$APP/Contents/Info.plist"; then
   echo "Error: the version placeholder is still in the Info.plist." >&2
   exit 1
 fi
+# An app built without a usable key cannot verify any update, and once it is
+# installed nothing can reach it again but a manual download.
+ED_KEY=$(plutil -extract SUPublicEDKey raw "$APP/Contents/Info.plist")
+if [ "$(printf '%s' "$ED_KEY" | base64 -d 2>/dev/null | wc -c | tr -d ' ')" != 32 ]; then
+  echo "Error: SUPublicEDKey in packaging/Info.plist is not a Sparkle public key: $ED_KEY" >&2
+  exit 1
+fi
 
 if [ -n "$IDENTITY" ]; then
   # Signed inside out. `killdeer` is a second Mach-O in Contents/MacOS, which
@@ -108,7 +121,23 @@ if [ -n "$IDENTITY" ]; then
   # --options runtime (the hardened runtime) is what notarization requires, and
   # it is required on the nested binary too; --timestamp is what keeps the
   # signature valid after the certificate expires.
+  #
+  # Sparkle ships ad hoc signed, and the hardened runtime's library validation
+  # refuses to load code signed by another team, so every piece of it is signed
+  # again, innermost first, as Sparkle's documentation lists them. Downloader
+  # keeps whatever entitlements Sparkle gave it, as that documentation asks;
+  # --deep would sign everything alike and drop them.
   echo "Signing with: $IDENTITY"
+  SPARKLE="$APP/Contents/Frameworks/Sparkle.framework"
+  codesign --force --options runtime --timestamp --sign "$IDENTITY" \
+    "$SPARKLE/Versions/B/XPCServices/Installer.xpc"
+  codesign --force --options runtime --timestamp --sign "$IDENTITY" \
+    --preserve-metadata=entitlements "$SPARKLE/Versions/B/XPCServices/Downloader.xpc"
+  codesign --force --options runtime --timestamp --sign "$IDENTITY" \
+    "$SPARKLE/Versions/B/Autoupdate"
+  codesign --force --options runtime --timestamp --sign "$IDENTITY" \
+    "$SPARKLE/Versions/B/Updater.app"
+  codesign --force --options runtime --timestamp --sign "$IDENTITY" "$SPARKLE"
   codesign --force --options runtime --timestamp --sign "$IDENTITY" \
     "$APP/Contents/MacOS/killdeer"
   codesign --force --options runtime --timestamp --sign "$IDENTITY" "$APP"

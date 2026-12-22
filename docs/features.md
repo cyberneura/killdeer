@@ -15,6 +15,7 @@ processes that keep using the CPU, and lets you stop them. This page shows what 
 - [Find out which browser your automation is driving](#find-out-which-browser-your-automation-is-driving)
 - [Clean up helpers left behind by Chrome and other apps](#clean-up-helpers-left-behind-by-chrome-and-other-apps)
 - [Do the same from the terminal](#do-the-same-from-the-terminal)
+- [Update from the menu](#update-from-the-menu)
 
 ## See the load in the menu bar
 
@@ -116,3 +117,12 @@ killdeer kill 1234              # stop a process, the same safe way as the app
 killdeer chrome --json          # running browsers, for scripts
 killdeer agents --all           # AI agent sessions and their processes
 ```
+
+## Update from the menu
+
+Choose **Check for Updates…** in the menu you get by clicking the item with the secondary button. Killdeer looks for a
+newer release and, if there is one, asks before it downloads and installs it, then opens the new version. It never
+checks on its own. If you installed it with Homebrew, `brew upgrade --cask killdeer` works too.
+
+⌘Q in a Killdeer window asks before quitting; press ⌘Q again or choose **Quit** to quit. **Quit** in the menu quits
+straight away.
