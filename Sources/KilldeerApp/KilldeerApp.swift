@@ -139,7 +139,7 @@ private final class KilldeerDelegate: NSObject, NSApplicationDelegate, NSPopover
         let screen = (button.window?.screen ?? NSScreen.main)?.visibleFrame.size
             ?? NSSize(width: 1280, height: 800)
         popover.contentSize = NSSize(width: min(1400, screen.width - 32),
-                                     height: min(820, screen.height - 48))
+                                     height: min(DashboardView.defaultHeight, screen.height - 48))
         NSApp.activate()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
     }

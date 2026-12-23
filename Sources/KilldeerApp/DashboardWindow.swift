@@ -41,7 +41,7 @@ final class DashboardWindow: NSObject, NSWindowDelegate {
 
     private func makeWindow() -> NSWindow {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1200, height: 760),
+            contentRect: NSRect(x: 0, y: 0, width: 1200, height: 840),
             styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
             defer: false
@@ -63,7 +63,8 @@ final class DashboardWindow: NSObject, NSWindowDelegate {
             window.center()
             return
         }
-        let size = NSSize(width: min(1400, visible.width - 32), height: min(820, visible.height - 48))
+        let size = NSSize(width: min(1400, visible.width - 32),
+                          height: min(DashboardView.defaultHeight, visible.height - 48))
         window.setFrame(NSRect(x: visible.midX - size.width / 2, y: visible.midY - size.height / 2,
                                width: size.width, height: size.height), display: false)
     }
