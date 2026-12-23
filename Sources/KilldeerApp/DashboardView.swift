@@ -3,10 +3,14 @@ import KilldeerCore
 import SwiftUI
 
 struct DashboardView: View {
+    static let defaultHeight: CGFloat = 900
+
     @ObservedObject var monitor: ProcessMonitor
     @ObservedObject var dashboardSettings: DashboardSettings
     let chat: AgentChat
     let agentSettings: AgentSettings
+    @State private var chromeSortOrder = InstanceTable.defaultSortOrder
+    @State private var agentSortOrder = InstanceTable.defaultSortOrder
     @State private var showsChat = false
     @State private var chatWidth: CGFloat?
     @GestureState private var chatDrag: CGFloat = 0
@@ -131,12 +135,12 @@ struct DashboardView: View {
 
     private var chromeTable: some View {
         InstanceTable(title: "Chrome Instances", rows: monitor.chromeInstances.map(InstanceRow.init(chrome:)),
-                      isWorking: monitor.isWorking, terminate: monitor.killInstanceProcess)
+                      sortOrder: $chromeSortOrder, isWorking: monitor.isWorking, terminate: monitor.killInstanceProcess)
     }
 
     private var agentTable: some View {
         InstanceTable(title: "AI Agents", rows: monitor.agentInstances.map(InstanceRow.init(agent:)),
-                      isWorking: monitor.isWorking, terminate: monitor.killInstanceProcess)
+                      sortOrder: $agentSortOrder, isWorking: monitor.isWorking, terminate: monitor.killInstanceProcess)
     }
 }
 

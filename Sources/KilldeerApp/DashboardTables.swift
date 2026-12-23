@@ -22,6 +22,8 @@ struct InstanceRow: Identifiable {
     let memory: UInt64
     let source: Source
 
+    fileprivate var sortablePID: pid_t { pid ?? 0 }
+
     fileprivate var terminationTargets: [InstanceProcess] {
         switch source {
         case .chrome(let instance):
@@ -74,8 +76,11 @@ private struct InstanceProcess: Identifiable {
 }
 
 struct InstanceTable: View {
+    static let defaultSortOrder = [KeyPathComparator(\InstanceRow.cpu, order: .reverse)]
+
     let title: String
     let rows: [InstanceRow]
+    @Binding var sortOrder: [KeyPathComparator<InstanceRow>]
     let isWorking: Bool
     let terminate: (ProcessIdentity, InstanceRow.ID) -> Void
 
@@ -86,17 +91,17 @@ struct InstanceTable: View {
     @State private var selectedProcess: ProcessIdentity?
 
     var body: some View {
-        let displayedRows = hoveredRows ?? rows
+        let displayedRows = (hoveredRows ?? rows).sorted(using: sortOrder)
         VStack(alignment: .leading, spacing: 7) {
             SectionTitle(title: title, count: displayedRows.count)
-            Table(displayedRows) {
-                TableColumn("Name") { row in Text(row.name).help(row.name) }
-                TableColumn("Profile / Session") { row in Text(row.detail).help(row.detail) }
-                TableColumn("PID") { row in Text(row.pid.map(String.init) ?? "—").monospacedDigit() }
+            Table(displayedRows, sortOrder: $sortOrder) {
+                TableColumn("Name", value: \.name) { row in Text(row.name).help(row.name) }
+                TableColumn("Profile / Session", value: \.detail) { row in Text(row.detail).help(row.detail) }
+                TableColumn("PID", value: \.sortablePID) { row in Text(row.pid.map(String.init) ?? "—").monospacedDigit() }
                     .width(48)
-                TableColumn("CPU %") { row in Text(percent(row.cpu)).monospacedDigit() }
+                TableColumn("CPU %", value: \.cpu) { row in Text(percent(row.cpu)).monospacedDigit() }
                     .width(53)
-                TableColumn("RAM") { row in Text(ChromeFormatting.memory(row.memory)).monospacedDigit() }
+                TableColumn("RAM", value: \.memory) { row in Text(ChromeFormatting.memory(row.memory)).monospacedDigit() }
                     .width(68)
                 TableColumn("Details") { row in
                     Button {
@@ -124,7 +129,7 @@ struct InstanceTable: View {
         }
         .onHover { hovering in
             isHovering = hovering
-            hoveredRows = hovering && !displayedRows.isEmpty ? displayedRows : nil
+            hoveredRows = hovering && !rows.isEmpty ? rows : nil
         }
         .onChange(of: rows.isEmpty) { _, isEmpty in
             if isHovering, hoveredRows == nil, !isEmpty { hoveredRows = rows }
