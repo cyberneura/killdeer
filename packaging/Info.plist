@@ -58,7 +58,7 @@
 	<key>SUFeedURL</key>
 	<string>https://github.com/cyberneura/killdeer/releases/latest/download/appcast.xml</string>
 	<key>SUPublicEDKey</key>
-	<string>__SPARKLE_PUBLIC_ED_KEY__</string>
+	<string>NoHjK4FU+1KdOGd/oZCm/wnFbJUIHFiBMoSEU8ksJVY=</string>
 	<key>SUEnableAutomaticChecks</key>
 	<false/>
 </dict>
