@@ -211,6 +211,7 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
         run: |
           missing=()
           for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY \
@@ -223,7 +224,23 @@ jobs:
             echo "::error::Missing repository secrets: ${missing[*]}. Signing and notarization would be silently skipped."
             exit 1
           fi
-          echo "All signing and notarization secrets are present."
+          # The updater key. Without it there is no appcast.xml, and Check for
+          # Updates… in every installed copy would find nothing to install.
+          if [ -z "$SPARKLE_ED_PRIVATE_KEY" ]; then
+            echo "::error::Missing repository secret SPARKLE_ED_PRIVATE_KEY (the Sparkle EdDSA private key, kept in 1Password). The release cannot be signed for Check for Updates."
+            exit 1
+          fi
+          echo "All signing, notarization and update signing secrets are present."
+
+      # The plan job asked the same question, but this job can be re-run on its
+      # own long after that version went out, and its upload would then replace
+      # the published dmg and the appcast.xml every installed copy reads.
+      - name: Refuse to rebuild a published version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: scripts/check-unpublished.sh "v${VERSION}"
 
       # The certificate goes into a keychain of its own. Its password is used
       # once and never again, so it is generated here rather than kept a secret.
@@ -296,6 +313,15 @@ jobs:
           # than asking Apple, so it is also the check that stapling worked.
           spctl --assess --type open --context context:primary-signature -vv "$DMG"
 
+      # After stapling, which rewrites the dmg: the signature covers the bytes
+      # users download. make-appcast.sh checks it against the SUPublicEDKey of
+      # the app inside the dmg before it writes the feed.
+      - name: Sign the dmg for Sparkle and write appcast.xml
+        env:
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: scripts/make-appcast.sh "dist/Killdeer_${VERSION}_universal.dmg"
+
       # Created as a draft, then published by the job below once everything has
       # succeeded, so that a failed run cannot leave a half-filled release in
       # front of people.
@@ -306,6 +332,9 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
           DMG="dist/Killdeer_${VERSION}_universal.dmg"
+          # Asked again right before writing: the build took long enough for
+          # another run to have published this version meanwhile.
+          scripts/check-unpublished.sh "v${VERSION}"
           # A draft left by an earlier failed run would otherwise turn into a
           # second draft for the same version.
           if gh release view "v${VERSION}" >/dev/null 2>&1; then
@@ -313,6 +342,16 @@ jobs:
             # still carries that run's commit, and the dmg being uploaded now was
             # built from this one.
             gh release edit "v${VERSION}" --target "$GITHUB_SHA"
+            # That run's appcast.xml signs that run's dmg. It goes first, so an
+            # upload that fails halfway leaves no feed rather than a feed whose
+            # signature does not match the dmg beside it; publish refuses a
+            # draft without one.
+            # A lookup of its own, so that a failed one stops here instead of
+            # reading as "no appcast.xml".
+            assets=$(gh release view "v${VERSION}" --json assets --jq '.assets[].name')
+            if printf '%s\n' "$assets" | grep -qx appcast.xml; then
+              gh release delete-asset "v${VERSION}" appcast.xml --yes
+            fi
             gh release upload "v${VERSION}" "$DMG" --clobber
           else
             # --target pins the tag to the commit this run built. Without it the
@@ -324,6 +363,29 @@ jobs:
               --draft --title "Killdeer v${VERSION}" \
               --notes "Killdeer v${VERSION}"
           fi
+          gh release upload "v${VERSION}" dist/appcast.xml --clobber
+
+      # What publish will put behind releases/latest is what is on the draft,
+      # not what is in dist/, so the pair is read back and checked once more.
+      - name: Verify the uploaded dmg against the uploaded appcast.xml
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          CHECK="$RUNNER_TEMP/uploaded"
+          mkdir -p "$CHECK"
+          gh release download "v${VERSION}" --dir "$CHECK" --clobber \
+            --pattern "Killdeer_${VERSION}_universal.dmg" --pattern appcast.xml
+          DMG="$CHECK/Killdeer_${VERSION}_universal.dmg"
+          SIGNATURE=$(sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p' "$CHECK/appcast.xml")
+          LENGTH=$(sed -n 's/.* length="\([0-9]*\)".*/\1/p' "$CHECK/appcast.xml")
+          if [ "$LENGTH" != "$(stat -f %z "$DMG")" ]; then
+            echo "::error::appcast.xml gives length ${LENGTH:-none}, the uploaded dmg is $(stat -f %z "$DMG") bytes."
+            exit 1
+          fi
+          PUBLIC_KEY=$(plutil -extract SUPublicEDKey raw dist/Killdeer.app/Contents/Info.plist)
+          swift scripts/verify-ed25519.swift "$PUBLIC_KEY" "$DMG" "$SIGNATURE"
 
   # Publishes the draft only once the build has succeeded. If it has not, the
   # draft stays a draft.
@@ -347,23 +409,39 @@ jobs:
       # unconditionally would then walk the Latest badge backwards, and
       # everything that reads releases/latest follows it back -- the Homebrew
       # tap picks the version to ship from exactly that endpoint.
+      #
+      # Check for Updates… reads releases/latest as well, so the badge going
+      # backwards would also offer the older version to nobody and hide the
+      # newer one from the feed.
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
-          # This release is still a draft and so is not in the list; it is added
-          # by hand, which also gives sort something to compare on a first
-          # release where the list is empty.
-          #
-          # One page of 100, newest first. Versions climb over time, so the
-          # highest is near the top; a project that outlives 100 releases and
-          # then publishes an old version late would need paging here.
-          published=$(gh release list --exclude-drafts --exclude-pre-releases \
-            --limit 100 --json tagName --jq '.[].tagName' \
-            | sed -n 's/^v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p')
-          newest=$(printf '%s\n%s\n' "$published" "$VERSION" | sort -V | tail -1)
+          scripts/check-unpublished.sh "v${VERSION}"
+
+          # The feed and the dmg it signs are uploaded one after the other, so
+          # a failed upload can leave a draft with only one of them. Publishing
+          # that would make releases/latest/download/appcast.xml a 404.
+          # An upload that broke off leaves an asset in the "starter" state.
+          assets=$(gh release view "v${VERSION}" --json assets \
+            --jq '.assets[] | select(.state == "uploaded") | .name')
+          for name in "Killdeer_${VERSION}_universal.dmg" appcast.xml; do
+            if ! printf '%s\n' "$assets" | grep -qxF "$name"; then
+              echo "::error::the draft v${VERSION} has no ${name}; re-run the build job."
+              exit 1
+            fi
+          done
+
+          # Every published stable release, not just the one marked Latest
+          # (which can be set by hand to an older one). A standalone
+          # assignment, so a failed lookup stops the job instead of reading as
+          # "nothing published".
+          published=$(gh api --paginate "repos/${GH_REPO}/releases" \
+            --jq '.[] | select(.draft | not) | select(.prerelease | not) | .tag_name')
+          newest=$(printf '%s\n%s\n' "$published" "v${VERSION}" \
+            | sed -n 's/^v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p' | sort -V | tail -1)
           if [ "$newest" = "$VERSION" ]; then
             gh release edit "v${VERSION}" --draft=false --latest
           else

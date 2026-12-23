@@ -9,11 +9,12 @@
 #
 # The release workflow runs --check in front of the build.
 #
-# Killdeer has no package dependencies: it links Apple frameworks only, and those
-# are part of macOS. The bundled Beckwell script is accounted for separately.
-# If a Swift package dependency is added, extend this to
-# read each pin in Package.resolved and its license text from .build/checkouts
-# (which needs a macOS machine that has run `swift package resolve`).
+# The one Swift package is Sparkle, a prebuilt framework that ships inside
+# Killdeer.app. Its license text, which also carries the licenses of the code
+# Sparkle bundles, is kept in vendor-licenses/Sparkle@<version>/LICENSE, copied
+# from that release, because the test job runs this before anything is
+# resolved. Any other dependency, or a Sparkle pin with no vendored text, stops
+# the script until it is looked at.
 #
 # Written for the bash 3.2 that ships with macOS.
 set -euo pipefail
@@ -38,9 +39,9 @@ trap 'rm -rf "$WORK"' EXIT
 
 # The manifest as SwiftPM reads it is the authority: top-level dependencies are
 # every package pulled in (remote or local path), and a binary target is a
-# prebuilt framework. Either means something third-party is linked in. Where
-# swift is not installed the manifest cannot be evaluated, so a looser text
-# search stands in (and says so); the release workflow always has swift.
+# prebuilt framework. Where swift is not installed the manifest cannot be
+# evaluated, so a looser text search stands in (and says so); the release
+# workflow always has swift.
 if command -v swift >/dev/null 2>&1; then
   if ! swift package dump-package > "$WORK/manifest.json"; then
     echo "Error: swift package dump-package failed." >&2
@@ -49,30 +50,51 @@ if command -v swift >/dev/null 2>&1; then
   if ! /usr/bin/env python3 - "$WORK/manifest.json" <<'PY'
 import json, sys
 manifest = json.load(open(sys.argv[1]))
-found = [str(d) for d in manifest.get("dependencies", [])]
-found += ["binary target " + t["name"] for t in manifest.get("targets", []) if t.get("type") == "binary"]
-for item in found:
+unknown = []
+for dependency in manifest.get("dependencies", []):
+    identities = [d.get("identity") for kind in dependency.values() for d in kind]
+    if identities != ["sparkle"]:
+        unknown.append(str(dependency))
+unknown += ["binary target " + t["name"] for t in manifest.get("targets", []) if t.get("type") == "binary"]
+for item in unknown:
     print(item, file=sys.stderr)
-sys.exit(1 if found else 0)
+sys.exit(1 if unknown else 0)
 PY
   then
-    echo "Error: the package has dependencies (above). This script only knows how to write" >&2
-    echo "the no-dependency notice; extend it to list the pinned packages." >&2
+    echo "Error: the package has dependencies this script does not know (above)." >&2
+    echo "Add their license texts to the notices before shipping them." >&2
     exit 1
   fi
 else
   echo "Note: swift not found; checking Package.swift by text search instead." >&2
-  if grep -nE '\.(package|binaryTarget)[[:space:]]*(\(|$)' Package.swift >&2; then
-    echo "Error: Package.swift appears to declare a dependency (above). This script only knows" >&2
-    echo "how to write the no-dependency notice; extend it to list the pinned packages." >&2
+  if grep -nE '\.(package|binaryTarget)[[:space:]]*\(' Package.swift | grep -v 'sparkle-project/Sparkle' >&2; then
+    echo "Error: Package.swift appears to declare a dependency other than Sparkle (above)." >&2
     exit 1
   fi
 fi
 
-# Package.resolved is not committed while there is nothing to resolve, but a
-# stale one left behind would mean the check above missed something.
-if [ -f Package.resolved ] && grep -q '"identity"' Package.resolved; then
-  echo "Error: Package.resolved has pins. Extend this script to list them." >&2
+# The pinned version decides which license text is used. Package.resolved is
+# committed, so this does not need a resolved checkout.
+SPARKLE_VERSION=$(/usr/bin/env python3 - <<'PY'
+import json
+pins = json.load(open("Package.resolved"))["pins"]
+others = [p["identity"] for p in pins if p["identity"] != "sparkle"]
+if others:
+    raise SystemExit("Error: Package.resolved pins packages other than Sparkle: " + ", ".join(others))
+print(next(p["state"]["version"] for p in pins if p["identity"] == "sparkle"))
+PY
+)
+SPARKLE_LICENSE="vendor-licenses/Sparkle@${SPARKLE_VERSION}/LICENSE"
+if [ ! -f "$SPARKLE_LICENSE" ]; then
+  echo "Error: $SPARKLE_LICENSE is missing. Copy LICENSE from the Sparkle $SPARKLE_VERSION release" >&2
+  echo "  (.build/artifacts/sparkle/Sparkle/LICENSE after swift package resolve), check what" >&2
+  echo "  it bundles, and drop the directory of the previous version." >&2
+  exit 1
+fi
+# Where the release archive has been resolved, the vendored copy must be its text.
+RESOLVED_LICENSE=".build/artifacts/sparkle/Sparkle/LICENSE"
+if [ -f "$RESOLVED_LICENSE" ] && ! cmp -s "$RESOLVED_LICENSE" "$SPARKLE_LICENSE"; then
+  echo "Error: $SPARKLE_LICENSE differs from $RESOLVED_LICENSE." >&2
   exit 1
 fi
 
@@ -84,10 +106,14 @@ license, the packages it applies to, and the license text as shipped by the
 package. Generated by scripts/generate-third-party-notices.sh; do not edit by hand.
 
 ################################################################################
-# Swift packages (compiled into the binary)
+# Swift packages (Sparkle.framework, in Killdeer.app/Contents/Frameworks)
 ################################################################################
 
-None.
+NOTICES
+printf 'Sparkle %s\nhttps://github.com/sparkle-project/Sparkle\nMIT License, followed by the licenses of the code Sparkle bundles\n\n' \
+  "$SPARKLE_VERSION" >> "$WORK/notices"
+cat "$SPARKLE_LICENSE" >> "$WORK/notices"
+cat >> "$WORK/notices" <<'NOTICES'
 
 ################################################################################
 # beckwell-ai-chat (embedded JavaScript)

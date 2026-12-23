@@ -33,6 +33,22 @@ scripts/local-deploy.sh               # signed and notarized build into /Applica
 - The agent protocol bundle comes from `vendor/beckwell-ai-chat`. After changing the pin or bridge, run `scripts/update-beckwell-engine.sh` and commit the generated file.
 - The menu bar item may be hidden by a menu bar manager, so a screenshot can miss it. To check a `MeterArt` change, render `MeterArt.image(for:)` offscreen at 8–10× instead: copy every file of `Sources/KilldeerCore` plus `MeterArt.swift` and `KilldeerBird.swift` into a scratch directory, delete the `import KilldeerCore` lines, and compile them with `swiftc` together with a small `main.swift` that builds a `MeterFrame` and writes the image to a PNG. The Settings window can be checked the same way, with every file of `Sources/KilldeerApp` but `KilldeerApp.swift` and an `NSHostingView` of `SettingsView` drawn through `cacheDisplay`.
 
+## Updates
+
+**Check for Updates…** (status item menu, after Third-Party Licenses) is the only update check: there is none on a schedule. `Updater.swift` wraps Sparkle 2's `SPUStandardUpdaterController`, so Sparkle's own windows ask before downloading, show the progress, and relaunch the app. `packaging/Info.plist` sets `SUFeedURL` to `releases/latest/download/appcast.xml`, `SUPublicEDKey`, and `SUEnableAutomaticChecks` false (left unset, Sparkle asks on the second launch whether to check automatically). A debug run (`swift run killdeer-app`) is not a bundle, so the updater is not created and the menu item is not shown.
+
+- Sparkle compares `CFBundleVersion`, which `make-app.sh` sets to `VERSION`, so every release must raise `VERSION`.
+- `make-app.sh` copies `Sparkle.framework` into `Contents/Frameworks` (the app has an `@executable_path/../Frameworks` rpath from `Package.swift`) and, with `--sign`, re-signs Installer.xpc, Downloader.xpc, Autoupdate, Updater.app and the framework, in that order, before the app. Sparkle ships ad hoc signed, and the hardened runtime refuses to load it otherwise. `make-app.sh` also refuses a `SUPublicEDKey` that is not a 32-byte key.
+- The release workflow signs the stapled dmg (`scripts/make-appcast.sh`, key from the `SPARKLE_ED_PRIVATE_KEY` secret on standard input), verifies the signature against the `SUPublicEDKey` of the app inside the dmg (`scripts/verify-ed25519.swift`; `sign_update --verify` would check against the private key's own public key), and attaches `appcast.xml` to the draft. Publishing refuses a draft without both the dmg and `appcast.xml`, and never moves Latest to an older version, because the feed URL follows `releases/latest`.
+- The private key is in 1Password. Losing it, or changing `SUPublicEDKey` after a release, means installed copies can no longer update themselves.
+- To try an update locally, generate a throwaway key with `.build/artifacts/sparkle/Sparkle/bin/generate_keys --account <name>`, build a newer version with its public key, write an appcast for its dmg, and build an older version whose `SUFeedURL` is an `http://127.0.0.1:<port>/appcast.xml` served next to that dmg. Delete the throwaway key from the login keychain afterwards.
+
+## Quit
+
+⌘Q does not quit at once. `QuitConfirmation.swift` installs an `NSEvent` local monitor at launch; AppKit calls it from `sendEvent:` before key equivalents reach the menu, and it consumes ⌘Q. The first press shows "Quit Killdeer?" (Quit / Cancel) as a sheet on the key window when that is an ordinary titled window (the dashboard window, Settings, About, licenses), otherwise as an app-modal alert (the popover's window is untitled). A second ⌘Q while it is shown quits; key repeats are ignored; when a sheet or modal window is already up, ⌘Q is consumed without asking. ⌘Q is recognised by the character ⌘ produces (as the menu does), or by the Q key position when that character is not ASCII. Exactly ⌘ must be held: Shift-⌘Q and Option-⌘Q pass through.
+
+The app menu's Quit Killdeer has no key equivalent on purpose (the menu bar is not shown for an accessory app; the menu only routes key equivalents), so a ⌘Q the monitor misses does nothing instead of quitting unasked. Quit in the status item's menu is a mouse action and quits without asking, as do the Dock, logging out and shutting down.
+
 ## Releasing
 
 Merging a change to `VERSION` into main releases it: the Release workflow builds, signs, notarizes and publishes any version not yet released. Bump the minor version for a feature and the patch version for a fix, in the same pull request.
